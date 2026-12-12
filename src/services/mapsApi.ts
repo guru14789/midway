@@ -150,6 +150,37 @@ export function formatDistance(meters: number | null | undefined): string {
   return `${(meters / 1000).toFixed(1)} km`;
 }
 
+const VALID_TRAVEL_MODES = new Set<TravelMode>([
+  'DRIVE',
+  'TRANSIT',
+  'WALK',
+  'BICYCLE',
+  'TWO_WHEELER',
+]);
+
+export function isSafeHttpUrl(raw?: string | null): raw is string {
+  if (!raw || typeof raw !== 'string') return false;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+function isFiniteCoord(lat: unknown, lng: unknown): boolean {
+  return (
+    typeof lat === 'number' &&
+    typeof lng === 'number' &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lng >= -180 &&
+    lng <= 180
+  );
+}
+
 export function encodeGuestSharePayload(payload: SharedMeetupPayload): string {
   const compact = {
     t: payload.title,
@@ -157,7 +188,7 @@ export function encodeGuestSharePayload(payload: SharedMeetupPayload): string {
     a: payload.areaName,
     la: Number(payload.midpointLat.toFixed(5)),
     ln: Number(payload.midpointLng.toFixed(5)),
-    p: payload.participants.map((pt) => [
+    p: payload.participants.slice(0, 6).map((pt) => [
       pt.name,
       pt.label,
       Number(pt.lat.toFixed(5)),
@@ -168,17 +199,23 @@ export function encodeGuestSharePayload(payload: SharedMeetupPayload): string {
     sa: payload.selectedPlaceAddress || undefined,
     si: payload.selectedPlaceId || undefined,
   };
-  const json = JSON.stringify(compact);
-  return btoa(unescape(encodeURIComponent(json)))
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_')
-    .replace(/=+$/, '');
+  const bytes = new TextEncoder().encode(JSON.stringify(compact));
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
 export function decodeGuestSharePayload(encoded: string): SharedMeetupPayload | null {
   try {
     const padded = encoded.replace(/-/g, '+').replace(/_/g, '/');
-    const json = decodeURIComponent(escape(atob(padded)));
+    const binary = atob(padded);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    const json = new TextDecoder().decode(bytes);
     const raw = JSON.parse(json) as {
       t?: string;
       m?: TravelMode;
@@ -191,22 +228,29 @@ export function decodeGuestSharePayload(encoded: string): SharedMeetupPayload | 
       si?: string;
     };
     if (!Array.isArray(raw.p) || raw.p.length < 2) return null;
+    const participants = raw.p
+      .slice(0, 6)
+      .filter((entry) => Array.isArray(entry) && isFiniteCoord(entry[2], entry[3]))
+      .map(([name, label, lat, lng, color]) => ({
+        name: String(name || '').slice(0, 40),
+        label: String(label || '').slice(0, 140),
+        lat: Number(lat),
+        lng: Number(lng),
+        color: String(color || '').slice(0, 20),
+      }));
+    if (participants.length < 2) return null;
+    const travelMode: TravelMode =
+      raw.m && VALID_TRAVEL_MODES.has(raw.m) ? raw.m : 'DRIVE';
     return {
-      title: raw.t || 'Midway Meetup',
-      travelMode: raw.m || 'DRIVE',
-      areaName: raw.a || 'Midpoint',
-      midpointLat: Number(raw.la || 0),
-      midpointLng: Number(raw.ln || 0),
-      participants: raw.p.map(([name, label, lat, lng, color]) => ({
-        name,
-        label,
-        lat,
-        lng,
-        color,
-      })),
-      selectedPlaceName: raw.sp,
-      selectedPlaceAddress: raw.sa,
-      selectedPlaceId: raw.si,
+      title: String(raw.t || 'Midway Meetup').slice(0, 120),
+      travelMode,
+      areaName: String(raw.a || 'Midpoint').slice(0, 160),
+      midpointLat: isFiniteCoord(raw.la, raw.ln) ? Number(raw.la) : 0,
+      midpointLng: isFiniteCoord(raw.la, raw.ln) ? Number(raw.ln) : 0,
+      participants,
+      selectedPlaceName: raw.sp ? String(raw.sp).slice(0, 160) : undefined,
+      selectedPlaceAddress: raw.sa ? String(raw.sa).slice(0, 300) : undefined,
+      selectedPlaceId: raw.si ? String(raw.si).slice(0, 256) : undefined,
     };
   } catch {
     return null;

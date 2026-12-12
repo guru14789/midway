@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { motion } from 'motion/react';
 import { ArrowRight, Check, ChevronLeft, ChevronRight, Scale, TrainFront } from 'lucide-react';
 import { formatDistance, formatDuration } from '../services/mapsApi';
 import type { CandidateArea } from '../types';
@@ -121,14 +122,23 @@ export const TravelComparisonSection: React.FC<TravelComparisonSectionProps> = (
         {candidates.map((area, idx) => {
           const isActive = area.id === activeAreaId;
           return (
-            <button
+            <motion.button
               key={area.id}
               type="button"
               onClick={() => onSelectArea(area)}
-              className={`shrink-0 snap-start w-[85%] sm:w-[340px] lg:w-[365px] text-left rounded-2xl p-6 transition-all border flex flex-col items-stretch justify-between ${
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{
+                duration: 0.32,
+                delay: Math.min(idx * 0.055, 0.22),
+                ease: [0.16, 1, 0.3, 1],
+              }}
+              whileHover={{ y: -2 }}
+              whileTap={{ scale: 0.99 }}
+              className={`shrink-0 snap-start w-[85%] sm:w-[340px] lg:w-[365px] text-left rounded-2xl p-6 transition-colors border flex flex-col items-stretch justify-between ${
                 isActive
-                  ? 'bg-white border-indigo-600 ring-2 ring-indigo-600/15'
-                  : 'bg-white border-slate-200/80 hover:border-slate-300'
+                  ? 'bg-white border-indigo-600 ring-2 ring-indigo-600/15 shadow-sm'
+                  : 'bg-white border-slate-200/80 hover:border-slate-300 hover:shadow-xs'
               }`}
             >
               <div className="w-full">
@@ -189,14 +199,14 @@ export const TravelComparisonSection: React.FC<TravelComparisonSectionProps> = (
                               aria-hidden="true"
                             />
                             <span className="truncate">{m.participantName}</span>
-                            <span className="text-slate-400 font-normal shrink-0">
+                            <span className="text-slate-500 font-normal shrink-0">
                               {TRAVEL_MODE_LABELS[m.travelMode]}
                             </span>
                           </span>
                           <span className="font-mono tabular-nums text-slate-900 font-medium whitespace-nowrap shrink-0">
                             {formatDuration(m.durationSeconds)}
                             {m.distanceMeters !== null && (
-                              <span className="text-slate-400 font-normal ml-1">
+                              <span className="text-slate-500 font-normal ml-1">
                                 ({formatDistance(m.distanceMeters)})
                               </span>
                             )}
@@ -210,11 +220,16 @@ export const TravelComparisonSection: React.FC<TravelComparisonSectionProps> = (
                           aria-valuemax={100}
                           aria-label={`${m.participantName} travel time`}
                         >
-                          <div
-                            className="h-full rounded-full transition-all duration-300"
+                          <motion.div
+                            className="h-full w-full rounded-full origin-left"
+                            initial={{ scaleX: 0 }}
+                            animate={{ scaleX: pct / 100 }}
+                            transition={{
+                              duration: 0.55,
+                              delay: Math.min(idx * 0.06, 0.2),
+                              ease: [0.16, 1, 0.3, 1],
+                            }}
                             style={{
-                              width: `${pct}%`,
-                              minWidth: pct > 0 ? '14px' : undefined,
                               backgroundColor: barColor,
                             }}
                           />
@@ -253,7 +268,7 @@ export const TravelComparisonSection: React.FC<TravelComparisonSectionProps> = (
                   </div>
                 </div>
               </div>
-            </button>
+            </motion.button>
           );
         })}
       </div>

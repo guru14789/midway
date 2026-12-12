@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useMapsLibrary } from '@vis.gl/react-google-maps';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   CheckCircle2,
   Crosshair,
@@ -32,6 +33,14 @@ export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps>
 }) => {
   const placesLib = useMapsLibrary('places');
   const containerRef = useRef<HTMLDivElement>(null);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const [isFocused, setIsFocused] = useState(false);
   const [isLocating, setIsLocating] = useState(false);
@@ -79,6 +88,7 @@ export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps>
         const label =
           place.formattedAddress || place.displayName || pred.text?.text || participant.query;
 
+        if (!isMountedRef.current) return;
         onUpdate(participant.id, {
           query: pred.mainText?.text || place.displayName || label,
           formattedAddress: label,
@@ -87,13 +97,14 @@ export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps>
         });
         resetSession();
       } catch (err) {
+        if (!isMountedRef.current) return;
         const msg = err instanceof Error ? err.message : 'Unable to resolve selected place.';
         if (msg.includes('RESOURCE_EXHAUSTED') || msg.includes('OVER_QUERY_LIMIT')) {
           window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
         }
         setLocalError('Could not load coordinates. Please try selecting again.');
       } finally {
-        setIsResolving(false);
+        if (isMountedRef.current) setIsResolving(false);
       }
     },
     [placesLib, participant.id, participant.query, onUpdate, resetSession]
@@ -107,6 +118,7 @@ export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps>
     setIsFocused(false);
     try {
       const geo = await geocodeLocation({ address: trimmed });
+      if (!isMountedRef.current) return;
       onUpdate(participant.id, {
         query: geo.shortName || trimmed,
         formattedAddress: geo.formattedAddress,
@@ -114,9 +126,10 @@ export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps>
         placeId: geo.placeId,
       });
     } catch (err) {
+      if (!isMountedRef.current) return;
       setLocalError(err instanceof Error ? err.message : 'Location not found.');
     } finally {
-      setIsResolving(false);
+      if (isMountedRef.current) setIsResolving(false);
     }
   }, [participant.id, participant.query, participant.location, onUpdate]);
 
@@ -131,9 +144,11 @@ export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps>
 
     navigator.geolocation.getCurrentPosition(
       async (pos) => {
+        if (!isMountedRef.current) return;
         const { latitude, longitude } = pos.coords;
         try {
           const geo = await geocodeLocation({ lat: latitude, lng: longitude });
+          if (!isMountedRef.current) return;
           onUpdate(participant.id, {
             query: geo.shortName || 'Current location',
             formattedAddress: geo.formattedAddress,
@@ -141,16 +156,18 @@ export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps>
             placeId: geo.placeId,
           });
         } catch {
+          if (!isMountedRef.current) return;
           onUpdate(participant.id, {
             query: 'Current location',
             formattedAddress: `${latitude.toFixed(4)}, ${longitude.toFixed(4)}`,
             location: { lat: latitude, lng: longitude },
           });
         } finally {
-          setIsLocating(false);
+          if (isMountedRef.current) setIsLocating(false);
         }
       },
       (geoErr) => {
+        if (!isMountedRef.current) return;
         setIsLocating(false);
         if (geoErr.code === geoErr.PERMISSION_DENIED) {
           setLocalError('Location permission denied. Type a neighborhood or address instead.');
@@ -187,12 +204,20 @@ export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps>
             aria-label={`Name for participant ${index + 1}`}
             className="text-xs font-medium text-slate-700 bg-transparent border-0 p-0 focus:outline-none focus:ring-0 w-36 truncate hover:text-slate-950"
           />
-          {participant.location && (
-            <span className="text-[11px] font-medium text-emerald-700 flex items-center gap-1 shrink-0">
-              <CheckCircle2 className="w-3 h-3" />
-              Ready
-            </span>
-          )}
+          <AnimatePresence>
+            {participant.location && (
+              <motion.span
+                initial={{ opacity: 0, scale: 0.85 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.85 }}
+                transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+                className="text-[11px] font-medium text-emerald-700 flex items-center gap-1 shrink-0"
+              >
+                <CheckCircle2 className="w-3 h-3" />
+                Ready
+              </motion.span>
+            )}
+          </AnimatePresence>
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
@@ -230,6 +255,8 @@ export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps>
         <input
           type="text"
           value={participant.query}
+          aria-label={`Starting location for ${participant.name || `Person ${index + 1}`}`}
+          autoComplete="off"
           onFocus={() => setIsFocused(true)}
           onChange={(e) => {
             setLocalError(null);
@@ -241,7 +268,7 @@ export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps>
             });
           }}
           onKeyDown={(e) => {
-            if (e.key === 'Enter') {
+            if (e.key === 'Enter' && !participant.location && participant.query.trim()) {
               e.preventDefault();
               if (suggestions.length > 0) {
                 void handleSelectSuggestion(suggestions[0]);
@@ -311,51 +338,59 @@ export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps>
       )}
 
       {/* Autocomplete Suggestions Dropdown */}
-      {isFocused && (suggestions.length > 0 || error) && (
-        <div className="absolute z-30 left-0 right-0 mt-1.5 bg-white border border-slate-200 rounded-xl shadow-lg overflow-hidden">
-          {error ? (
-            <div className="p-3 text-xs text-slate-600 flex items-center justify-between gap-2">
-              <span>Suggestions temporarily unavailable.</span>
-              <button
-                type="button"
-                onClick={retry}
-                className="text-indigo-600 font-medium hover:underline whitespace-nowrap shrink-0"
-              >
-                Retry
-              </button>
-            </div>
-          ) : (
-            <ul className="divide-y divide-slate-100 max-h-60 overflow-y-auto" role="listbox">
-              {suggestions.map((suggestion) => {
-                const pred = suggestion.placePrediction;
-                if (!pred) return null;
-                return (
-                  <li key={pred.placeId || pred.text.text}>
-                    <button
-                      type="button"
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => void handleSelectSuggestion(suggestion)}
-                      className="w-full text-left px-3.5 py-2.5 hover:bg-indigo-50/70 transition-colors flex items-start gap-2.5"
-                    >
-                      <MapPin className="w-4 h-4 text-indigo-500 shrink-0 mt-0.5" />
-                      <div className="min-w-0">
-                        <div className="text-sm font-medium text-slate-900 truncate">
-                          {pred.mainText?.text || pred.text.text}
-                        </div>
-                        {pred.secondaryText?.text && (
-                          <div className="text-xs text-slate-500 truncate">
-                            {pred.secondaryText.text}
+      <AnimatePresence>
+        {isFocused && (suggestions.length > 0 || error) && (
+          <motion.div
+            initial={{ opacity: 0, y: -6, scale: 0.99 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -4, scale: 0.99 }}
+            transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+            className="absolute z-30 left-0 right-0 mt-1.5 bg-white border border-slate-200 rounded-xl shadow-lg overflow-hidden origin-top"
+          >
+            {error ? (
+              <div className="p-3 text-xs text-slate-600 flex items-center justify-between gap-2">
+                <span>Suggestions temporarily unavailable.</span>
+                <button
+                  type="button"
+                  onClick={retry}
+                  className="text-indigo-600 font-medium hover:underline whitespace-nowrap shrink-0"
+                >
+                  Retry
+                </button>
+              </div>
+            ) : (
+              <ul className="divide-y divide-slate-100 max-h-60 overflow-y-auto" role="listbox">
+                {suggestions.map((suggestion) => {
+                  const pred = suggestion.placePrediction;
+                  if (!pred) return null;
+                  return (
+                    <li key={pred.placeId || pred.text.text}>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => void handleSelectSuggestion(suggestion)}
+                        className="w-full text-left px-3.5 py-2.5 hover:bg-indigo-50/70 transition-colors flex items-start gap-2.5"
+                      >
+                        <MapPin className="w-4 h-4 text-indigo-500 shrink-0 mt-0.5" />
+                        <div className="min-w-0">
+                          <div className="text-sm font-medium text-slate-900 truncate">
+                            {pred.mainText?.text || pred.text.text}
                           </div>
-                        )}
-                      </div>
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </div>
-      )}
+                          {pred.secondaryText?.text && (
+                            <div className="text-xs text-slate-500 truncate">
+                              {pred.secondaryText.text}
+                            </div>
+                          )}
+                        </div>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 };

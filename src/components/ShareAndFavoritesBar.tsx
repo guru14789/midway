@@ -26,6 +26,7 @@ import {
   buildRouteShareDetails,
   formatDistance,
   formatDuration,
+  isSafeHttpUrl,
 } from '../services/mapsApi';
 import type {
   CandidateArea,
@@ -87,9 +88,25 @@ export const MeetupShareCard: React.FC<MeetupShareBannerProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [shareModalOpen]);
 
+  const copyTimerRef = React.useRef<number | null>(null);
+
+  React.useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
   const triggerCopied = (kind: 'link' | 'text' | 'instagram') => {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
     setCopiedState(kind);
-    window.setTimeout(() => setCopiedState('none'), 2600);
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopiedState('none');
+      copyTimerRef.current = null;
+    }, 2600);
   };
 
   const handleCopyMapsLink = async () => {
@@ -144,15 +161,25 @@ export const MeetupShareCard: React.FC<MeetupShareBannerProps> = ({
       >
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
           <div className="min-w-0">
-            <div className="text-xs font-medium text-indigo-300">
-              {selectedPlace ? 'Selected meetup venue' : 'Recommended meeting midpoint'}
-            </div>
-            <h2 className="mt-1 font-display text-2xl sm:text-3xl font-semibold tracking-tight text-white">
-              {venueName}
-            </h2>
-            {venueAddress && (
-              <p className="mt-1 text-sm text-slate-300 max-w-2xl">{venueAddress}</p>
-            )}
+            <AnimatePresence mode="wait" initial={false}>
+              <motion.div
+                key={selectedPlace ? `place-${selectedPlace.id}` : `area-${area.id}`}
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -4 }}
+                transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+              >
+                <div className="text-xs font-medium text-indigo-300">
+                  {selectedPlace ? 'Selected meetup venue' : 'Recommended meeting midpoint'}
+                </div>
+                <h2 className="mt-1 font-display text-2xl sm:text-3xl font-semibold tracking-tight text-white">
+                  {venueName}
+                </h2>
+                {venueAddress && (
+                  <p className="mt-1 text-sm text-slate-300 max-w-2xl">{venueAddress}</p>
+                )}
+              </motion.div>
+            </AnimatePresence>
 
             <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-slate-300">
               {participants
@@ -182,8 +209,11 @@ export const MeetupShareCard: React.FC<MeetupShareBannerProps> = ({
 
           {/* Compact Action Row with Share Icon Trigger */}
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            <button
+            <motion.button
               type="button"
+              whileHover={{ y: -1 }}
+              whileTap={{ scale: 0.97 }}
+              transition={{ duration: 0.14 }}
               onClick={() => {
                 setFeedbackError(null);
                 setShareModalOpen(true);
@@ -193,10 +223,13 @@ export const MeetupShareCard: React.FC<MeetupShareBannerProps> = ({
             >
               <Share2 className="w-4 h-4" />
               Share
-            </button>
+            </motion.button>
 
-            <button
+            <motion.button
               type="button"
+              whileHover={{ y: -1 }}
+              whileTap={{ scale: 0.97 }}
+              transition={{ duration: 0.14 }}
               onClick={() => void handleCopyMapsLink()}
               className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-white text-slate-950 text-xs font-semibold hover:bg-slate-100 transition-colors whitespace-nowrap shrink-0"
             >
@@ -206,9 +239,12 @@ export const MeetupShareCard: React.FC<MeetupShareBannerProps> = ({
                 <Link2 className="w-3.5 h-3.5" />
               )}
               {copiedState === 'link' ? 'Maps link copied' : 'Copy Maps link'}
-            </button>
+            </motion.button>
 
-            <a
+            <motion.a
+              whileHover={{ y: -1 }}
+              whileTap={{ scale: 0.97 }}
+              transition={{ duration: 0.14 }}
               href={shareDetails.directionsLink}
               target="_blank"
               rel="noopener noreferrer"
@@ -216,7 +252,7 @@ export const MeetupShareCard: React.FC<MeetupShareBannerProps> = ({
             >
               <MapPin className="w-3.5 h-3.5" />
               Open in Maps
-            </a>
+            </motion.a>
           </div>
         </div>
 
@@ -513,6 +549,15 @@ export const SavedFavoritesDrawer: React.FC<SavedFavoritesDrawerProps> = ({
   onOpenHistoryItem,
   onDeleteHistoryItem,
 }) => {
+  React.useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
   return (
     <AnimatePresence>
       {open && (
@@ -591,33 +636,51 @@ export const SavedFavoritesDrawer: React.FC<SavedFavoritesDrawerProps> = ({
               <button
                 type="button"
                 onClick={() => onTabChange('history')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                className={`relative inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
                   activeTab === 'history'
-                    ? 'bg-slate-950 text-white'
+                    ? 'text-white'
                     : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                 }`}
               >
-                <History className="w-3.5 h-3.5" />
-                History
-                {user && history.length > 0 && (
-                  <span className="font-mono tabular-nums opacity-80">({history.length})</span>
+                {activeTab === 'history' && (
+                  <motion.span
+                    layoutId="drawer-active-tab"
+                    transition={{ type: 'spring', stiffness: 460, damping: 34 }}
+                    className="absolute inset-0 bg-slate-950 rounded-lg"
+                  />
                 )}
+                <span className="relative z-10 inline-flex items-center gap-1.5">
+                  <History className="w-3.5 h-3.5" />
+                  History
+                  {user && history.length > 0 && (
+                    <span className="font-mono tabular-nums opacity-80">({history.length})</span>
+                  )}
+                </span>
               </button>
 
               <button
                 type="button"
                 onClick={() => onTabChange('saved')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                className={`relative inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
                   activeTab === 'saved'
-                    ? 'bg-slate-950 text-white'
+                    ? 'text-white'
                     : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                 }`}
               >
-                <Heart className="w-3.5 h-3.5" />
-                Saved
-                {favorites.length > 0 && (
-                  <span className="font-mono tabular-nums opacity-80">({favorites.length})</span>
+                {activeTab === 'saved' && (
+                  <motion.span
+                    layoutId="drawer-active-tab"
+                    transition={{ type: 'spring', stiffness: 460, damping: 34 }}
+                    className="absolute inset-0 bg-slate-950 rounded-lg"
+                  />
                 )}
+                <span className="relative z-10 inline-flex items-center gap-1.5">
+                  <Heart className="w-3.5 h-3.5" />
+                  Saved
+                  {favorites.length > 0 && (
+                    <span className="font-mono tabular-nums opacity-80">({favorites.length})</span>
+                  )}
+                </span>
               </button>
             </div>
 
@@ -743,7 +806,7 @@ export const SavedFavoritesDrawer: React.FC<SavedFavoritesDrawerProps> = ({
                           <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
                           <span className="line-clamp-2">{fav.address}</span>
                         </div>
-                        {fav.googleMapsUri && (
+                        {isSafeHttpUrl(fav.googleMapsUri) && (
                           <a
                             href={fav.googleMapsUri}
                             target="_blank"

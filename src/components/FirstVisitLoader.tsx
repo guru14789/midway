@@ -1,24 +1,35 @@
 import React, { useEffect, useState } from 'react';
 
 const FIRST_VISIT_STORAGE_KEY = 'midway_first_visit_loader_seen_v2';
-const DISPLAY_DURATION_MS = 3000;
-const FADE_DURATION_MS = 450;
+const DISPLAY_DURATION_MS = 1050;
+const FADE_DURATION_MS = 280;
 
 let fallbackVisitedInMemory = false;
 
-function hasVisitedBefore(): boolean {
+export function hasVisitedMidwayBefore(): boolean {
   if (fallbackVisitedInMemory) return true;
   try {
-    return window.localStorage.getItem(FIRST_VISIT_STORAGE_KEY) === '1';
+    if (window.localStorage.getItem(FIRST_VISIT_STORAGE_KEY) === '1') return true;
   } catch {
-    return fallbackVisitedInMemory;
+    // Ignore storage read errors in restricted browsing contexts
   }
+  try {
+    if (window.sessionStorage.getItem(FIRST_VISIT_STORAGE_KEY) === '1') return true;
+  } catch {
+    // Ignore storage read errors in restricted browsing contexts
+  }
+  return false;
 }
 
 function markVisited(): void {
   fallbackVisitedInMemory = true;
   try {
     window.localStorage.setItem(FIRST_VISIT_STORAGE_KEY, '1');
+  } catch {
+    // Ignore storage write errors in restricted browsing contexts
+  }
+  try {
+    window.sessionStorage.setItem(FIRST_VISIT_STORAGE_KEY, '1');
   } catch {
     // Ignore storage write errors in restricted browsing contexts
   }
@@ -72,20 +83,21 @@ export const MidwayLogoMark: React.FC<MidwayLogoMarkProps> = ({
 );
 
 export const FirstVisitLoader: React.FC = () => {
-  const [visible, setVisible] = useState<boolean>(() => !hasVisitedBefore());
+  const [visible, setVisible] = useState<boolean>(() => {
+    const firstVisit = !hasVisitedMidwayBefore();
+    if (firstVisit) markVisited();
+    return firstVisit;
+  });
   const [exiting, setExiting] = useState(false);
 
   useEffect(() => {
     if (!visible) return;
 
-    // Persist immediately so reloads or subsequent visits never replay the intro loader
-    markVisited();
-
     const prefersReducedMotion =
       typeof window !== 'undefined' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-    const holdMs = prefersReducedMotion ? 500 : DISPLAY_DURATION_MS;
+    const holdMs = prefersReducedMotion ? 450 : DISPLAY_DURATION_MS;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
 

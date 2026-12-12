@@ -146,7 +146,53 @@ function haversineMeters(a: LatLng, b: LatLng): number {
   return 2 * R * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
 }
 
+function isValidLatLng(lat: unknown, lng: unknown): boolean {
+  return (
+    typeof lat === 'number' &&
+    typeof lng === 'number' &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lng >= -180 &&
+    lng <= 180
+  );
+}
+
+function sanitizeHttpUrl(raw?: string | null): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const normalized = trimmed.startsWith('//') ? `https:${trimmed}` : trimmed;
+  try {
+    const parsed = new URL(normalized);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function isAllowedGooglePhotoUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host.endsWith('.googleusercontent.com') ||
+      host === 'googleusercontent.com' ||
+      host.endsWith('.googleapis.com') ||
+      host.endsWith('.gstatic.com')
+    );
+  } catch {
+    return false;
+  }
+}
+
 function sphericalCentroid(points: LatLng[]): LatLng {
+  if (points.length === 0) return { lat: 0, lng: 0 };
   let x = 0;
   let y = 0;
   let z = 0;
@@ -164,10 +210,12 @@ function sphericalCentroid(points: LatLng[]): LatLng {
   const centralLng = Math.atan2(y, x);
   const centralSquareRoot = Math.sqrt(x * x + y * y);
   const centralLat = Math.atan2(z, centralSquareRoot);
-  return {
-    lat: (centralLat * 180) / Math.PI,
-    lng: (centralLng * 180) / Math.PI,
-  };
+  const lat = (centralLat * 180) / Math.PI;
+  const lng = (centralLng * 180) / Math.PI;
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+    return points[0];
+  }
+  return { lat, lng };
 }
 
 function parseDurationSeconds(duration?: string): number | null {
@@ -314,8 +362,8 @@ function normalizePlace(
   center: LatLng,
   travelMode: string
 ) {
-  if (!raw.id || !raw.location?.latitude || !raw.location?.longitude) return null;
-  const loc = { lat: raw.location.latitude, lng: raw.location.longitude };
+  if (!raw.id || !isValidLatLng(raw.location?.latitude, raw.location?.longitude)) return null;
+  const loc = { lat: raw.location!.latitude!, lng: raw.location!.longitude! };
   const distanceMeters = Math.round(haversineMeters(center, loc));
   const category = inferCategory(raw.primaryType, raw.types);
   const price = mapPriceInfo(raw);
@@ -343,17 +391,17 @@ function normalizePlace(
     weekdayDescriptions: openingHours?.weekdayDescriptions || [],
     photoName: firstPhoto?.name || null,
     photoAttributions: (firstPhoto?.authorAttributions || [])
-      .filter((a) => a.displayName && a.uri)
-      .map((a) => ({
-        displayName: a.displayName as string,
-        uri: (a.uri as string).startsWith('//') ? `https:${a.uri}` : (a.uri as string),
-      })),
-    websiteUri: raw.websiteUri || null,
+      .map((a) => {
+        const safeUri = sanitizeHttpUrl(a.uri);
+        return a.displayName && safeUri ? { displayName: a.displayName, uri: safeUri } : null;
+      })
+      .filter((a): a is { displayName: string; uri: string } => a !== null),
+    websiteUri: sanitizeHttpUrl(raw.websiteUri),
     googleMapsUri:
-      raw.googleMapsUri ||
+      sanitizeHttpUrl(raw.googleMapsUri) ||
       `https://www.google.com/maps/search/?api=1&query=${loc.lat},${loc.lng}&query_place_id=${encodeURIComponent(raw.id)}`,
     directionsUri:
-      raw.googleMapsLinks?.directionsUri ||
+      sanitizeHttpUrl(raw.googleMapsLinks?.directionsUri) ||
       `https://www.google.com/maps/dir/?api=1&destination=${loc.lat},${loc.lng}&destination_place_id=${encodeURIComponent(raw.id)}`,
     distanceFromMidpointMeters: distanceMeters,
     estimatedMinutesFromMidpoint: estimateMinutesFromMidpoint(distanceMeters, travelMode),
@@ -623,7 +671,7 @@ export function createMapsRouter(): express.Router {
     try {
       let url = '';
       if (typeof lat === 'number' && typeof lng === 'number') {
-        if (lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+        if (!isValidLatLng(lat, lng)) {
           res.status(400).json({ error: 'Invalid latitude/longitude coordinates.' });
           return;
         }
@@ -713,17 +761,8 @@ export function createMapsRouter(): express.Router {
     }
 
     for (const p of participants) {
-      if (
-        typeof p.lat !== 'number' ||
-        typeof p.lng !== 'number' ||
-        Number.isNaN(p.lat) ||
-        Number.isNaN(p.lng) ||
-        p.lat < -90 ||
-        p.lat > 90 ||
-        p.lng < -180 ||
-        p.lng > 180
-      ) {
-        res.status(400).json({ error: `Invalid coordinates for ${p.name || 'participant'}.` });
+      if (!isValidLatLng(p?.lat, p?.lng)) {
+        res.status(400).json({ error: `Invalid coordinates for ${p?.name || 'participant'}.` });
         return;
       }
     }
@@ -790,7 +829,7 @@ export function createMapsRouter(): express.Router {
       }> = [];
 
       const closestHub = rawPlaces
-        .filter((p) => p.location?.latitude && p.location?.longitude)
+        .filter((p) => isValidLatLng(p.location?.latitude, p.location?.longitude))
         .sort(
           (a, b) =>
             haversineMeters(centroid, {
@@ -803,18 +842,17 @@ export function createMapsRouter(): express.Router {
             })
         )[0];
 
-      if (closestHub?.location?.latitude && closestHub?.location?.longitude) {
+      if (closestHub && isValidLatLng(closestHub.location?.latitude, closestHub.location?.longitude)) {
         const hubLoc = {
-          lat: closestHub.location.latitude,
-          lng: closestHub.location.longitude,
+          lat: closestHub.location!.latitude!,
+          lng: closestHub.location!.longitude!,
         };
         const hasTransit = transitPlaces.some(
           (t) =>
-            t.location?.latitude &&
-            t.location?.longitude &&
+            isValidLatLng(t.location?.latitude, t.location?.longitude) &&
             haversineMeters(hubLoc, {
-              lat: t.location.latitude,
-              lng: t.location.longitude,
+              lat: t.location!.latitude!,
+              lng: t.location!.longitude!,
             }) < 1200
         );
         candidateSeed.push({
@@ -837,7 +875,7 @@ export function createMapsRouter(): express.Router {
       }
 
       const scoredHubs = [...rawPlaces]
-        .filter((p) => p.location?.latitude && p.location?.longitude)
+        .filter((p) => isValidLatLng(p.location?.latitude, p.location?.longitude))
         .sort((a, b) => {
           const aTransit = (a.types || []).some((t) => t.includes('station')) ? 2 : 0;
           const bTransit = (b.types || []).some((t) => t.includes('station')) ? 2 : 0;
@@ -860,11 +898,10 @@ export function createMapsRouter(): express.Router {
           (pl.types || []).some((t) => t.includes('station')) ||
           transitPlaces.some(
             (t) =>
-              t.location?.latitude &&
-              t.location?.longitude &&
+              isValidLatLng(t.location?.latitude, t.location?.longitude) &&
               haversineMeters(loc, {
-                lat: t.location.latitude,
-                lng: t.location.longitude,
+                lat: t.location!.latitude!,
+                lng: t.location!.longitude!,
               }) < 1200
           );
         const displayName =
@@ -935,8 +972,11 @@ export function createMapsRouter(): express.Router {
           });
           return;
         }
+        const hasValidDuration = matrixRes.elements.some(
+          (el) => parseDurationSeconds(el.duration) !== null
+        );
         if (
-          (matrixRes.error || matrixRes.elements.length === 0) &&
+          (matrixRes.error || matrixRes.elements.length === 0 || !hasValidDuration) &&
           mode !== 'DRIVE'
         ) {
           const fallbackRes = await computeRouteMatrixForMode(
@@ -1045,15 +1085,18 @@ export function createMapsRouter(): express.Router {
         .filter((p): p is NonNullable<typeof p> => p !== null && p.rating !== null && p.rating > 4)
         .sort((a, b) => mostRatedScore(b) - mostRatedScore(a));
 
+      let placesRadiusMeters = hubSearchRadius;
       if (normalizedPlaces.length < 6) {
+        const expandedRadius = Math.max(hubSearchRadius, 5000);
         const extraRes = await fetchNearbyPlaces(
           apiKey,
           bestLocation,
-          Math.max(hubSearchRadius, 5000),
+          expandedRadius,
           CATEGORY_INCLUDED_TYPES.all,
           20
         );
         if (!extraRes.error && !extraRes.quotaExceeded && extraRes.places.length > 0) {
+          placesRadiusMeters = expandedRadius;
           const mergedMap = new Map(normalizedPlaces.map((p) => [p.id, p]));
           for (const pl of extraRes.places) {
             const norm = normalizePlace(pl, bestLocation, primaryMode);
@@ -1070,6 +1113,7 @@ export function createMapsRouter(): express.Router {
       res.json({
         geographicMidpoint: centroid,
         searchRadiusMeters: hubSearchRadius,
+        placesRadiusMeters,
         candidates: finalCandidates,
         initialPlaces: normalizedPlaces,
       });
@@ -1095,18 +1139,12 @@ export function createMapsRouter(): express.Router {
       travelMode?: string;
     };
 
-    if (
-      typeof lat !== 'number' ||
-      typeof lng !== 'number' ||
-      lat < -90 ||
-      lat > 90 ||
-      lng < -180 ||
-      lng > 180
-    ) {
+    if (!isValidLatLng(lat, lng)) {
       res.status(400).json({ error: 'Valid center coordinates are required.' });
       return;
     }
 
+    const center: LatLng = { lat: lat as number, lng: lng as number };
     const cat = category && CATEGORY_INCLUDED_TYPES[category] ? category : 'all';
     const radius = Math.min(25000, Math.max(500, Number(radiusMeters) || 3000));
     const mode = VALID_TRAVEL_MODES.has(travelMode || '') ? (travelMode as string) : 'DRIVE';
@@ -1115,7 +1153,7 @@ export function createMapsRouter(): express.Router {
       if (cat === 'food') {
         const result = await fetchNearbyPlaces(
           apiKey,
-          { lat, lng },
+          center,
           radius,
           CATEGORY_INCLUDED_TYPES.food,
           20
@@ -1134,7 +1172,7 @@ export function createMapsRouter(): express.Router {
         }
 
         const normalized = result.places
-          .map((pl) => normalizePlace(pl, { lat, lng }, mode))
+          .map((pl) => normalizePlace(pl, center, mode))
           .filter((p): p is NonNullable<typeof p> => p !== null && p.rating !== null && p.rating > 4)
           .map((p) => ({ ...p, category: 'food' as const }))
           .sort((a, b) => {
@@ -1153,7 +1191,7 @@ export function createMapsRouter(): express.Router {
         const [turfRes, funRes] = await Promise.all([
           fetchTextSearchPlaces(
             apiKey,
-            { lat, lng },
+            center,
             radius,
             'sports turf box cricket football turf',
             15,
@@ -1161,7 +1199,7 @@ export function createMapsRouter(): express.Router {
           ),
           fetchNearbyPlaces(
             apiKey,
-            { lat, lng },
+            center,
             radius,
             CATEGORY_INCLUDED_TYPES.entertainment,
             20
@@ -1184,7 +1222,7 @@ export function createMapsRouter(): express.Router {
         const deduped: Record<string, ReturnType<typeof normalizePlace>> = {};
 
         for (const raw of turfRes.places || []) {
-          const item = normalizePlace(raw, { lat, lng }, mode);
+          const item = normalizePlace(raw, center, mode);
           if (!item || item.distanceFromMidpointMeters > maxAllowedDistance) continue;
           const label =
             item.primaryTypeLabel.toLowerCase() === 'establishment' ||
@@ -1199,7 +1237,7 @@ export function createMapsRouter(): express.Router {
         }
 
         for (const raw of funRes.places || []) {
-          const item = normalizePlace(raw, { lat, lng }, mode);
+          const item = normalizePlace(raw, center, mode);
           if (!item) continue;
           if (!deduped[item.id]) {
             deduped[item.id] = {
@@ -1233,7 +1271,7 @@ export function createMapsRouter(): express.Router {
 
       const result = await fetchNearbyPlaces(
         apiKey,
-        { lat, lng },
+        center,
         radius,
         CATEGORY_INCLUDED_TYPES[cat],
         20
@@ -1253,7 +1291,7 @@ export function createMapsRouter(): express.Router {
       }
 
       const normalized = result.places
-        .map((pl) => normalizePlace(pl, { lat, lng }, mode))
+        .map((pl) => normalizePlace(pl, center, mode))
         .filter((p): p is NonNullable<typeof p> => p !== null && p.rating !== null && p.rating > 4)
         .sort((a, b) => mostRatedScore(b) - mostRatedScore(a));
 
@@ -1290,11 +1328,17 @@ export function createMapsRouter(): express.Router {
       participants.length < 1 ||
       participants.length > 6 ||
       !destination ||
-      typeof destination.lat !== 'number' ||
-      typeof destination.lng !== 'number'
+      !isValidLatLng(destination.lat, destination.lng)
     ) {
       res.status(400).json({ error: 'Valid participants and destination are required.' });
       return;
+    }
+
+    for (const p of participants) {
+      if (!isValidLatLng(p?.lat, p?.lng)) {
+        res.status(400).json({ error: `Invalid coordinates for ${p?.name || 'participant'}.` });
+        return;
+      }
     }
 
     const fallbackMode = VALID_TRAVEL_MODES.has(defaultTravelMode || '')
@@ -1459,7 +1503,7 @@ export function createMapsRouter(): express.Router {
 
       if (resp.ok) {
         const data = (await resp.json().catch(() => ({}))) as { photoUri?: string };
-        if (typeof data.photoUri === 'string' && /^https:\/\/[a-z0-9.-]+\//i.test(data.photoUri)) {
+        if (typeof data.photoUri === 'string' && isAllowedGooglePhotoUrl(data.photoUri)) {
           if (PHOTO_URI_CACHE.size > 400) {
             const firstKey = PHOTO_URI_CACHE.keys().next().value;
             if (firstKey) PHOTO_URI_CACHE.delete(firstKey);
@@ -1485,7 +1529,7 @@ export function createMapsRouter(): express.Router {
       });
 
       const location = manualResp.headers.get('location');
-      if (location && /^https:\/\/[a-z0-9.-]+\//i.test(location)) {
+      if (location && isAllowedGooglePhotoUrl(location)) {
         PHOTO_URI_CACHE.set(cacheKey, {
           uri: location,
           expiresAt: Date.now() + PHOTO_CACHE_TTL_MS,

@@ -80,6 +80,7 @@ export interface PlaceRecommendation {
 export interface MidpointResponse {
   geographicMidpoint: LatLng;
   searchRadiusMeters: number;
+  placesRadiusMeters?: number;
   candidates: CandidateArea[];
   initialPlaces: PlaceRecommendation[];
 }

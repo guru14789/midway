@@ -67,8 +67,10 @@ function loadAdSenseScript(clientId: string): Promise<boolean> {
 }
 
 function useAdSenseSlot(slotId: string) {
+  const containerRef = useRef<HTMLElement | null>(null);
   const insRef = useRef<HTMLModElement | null>(null);
   const pushedRef = useRef(false);
+  const [inView, setInView] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
 
   const validClient = CLIENT_ID_RE.test(ADSENSE_CLIENT_ID);
@@ -76,7 +78,29 @@ function useAdSenseSlot(slotId: string) {
   const isSlotReady = validClient && validSlot;
 
   useEffect(() => {
-    if (!validClient) return;
+    const target = containerRef.current;
+    if (!target || inView) return;
+    if (typeof IntersectionObserver === 'undefined') {
+      setInView(true);
+      return;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setInView(true);
+          io.disconnect();
+        }
+      },
+      { rootMargin: '250px 0px' }
+    );
+    io.observe(target);
+    return () => io.disconnect();
+  }, [inView]);
+
+  useEffect(() => {
+    pushedRef.current = false;
+    setCollapsed(false);
+    if (!validClient || !inView) return;
     let cancelled = false;
     let observer: MutationObserver | null = null;
 
@@ -111,9 +135,9 @@ function useAdSenseSlot(slotId: string) {
       cancelled = true;
       observer?.disconnect();
     };
-  }, [validClient, isSlotReady]);
+  }, [validClient, isSlotReady, slotId, inView]);
 
-  return { insRef, isSlotReady, collapsed };
+  return { containerRef, insRef, isSlotReady, collapsed };
 }
 
 interface GoogleAdBannerProps {
@@ -123,17 +147,18 @@ interface GoogleAdBannerProps {
 export const GoogleAdBanner: React.FC<GoogleAdBannerProps> = ({
   slotId = DEFAULT_FOOTER_SLOT,
 }) => {
-  const { insRef, isSlotReady, collapsed } = useAdSenseSlot(slotId);
+  const { containerRef, insRef, isSlotReady, collapsed } = useAdSenseSlot(slotId);
 
   if (collapsed) return null;
 
   return (
     <aside
+      ref={containerRef}
       aria-label="Advertisement"
       className="w-full max-w-4xl mx-auto pt-4"
     >
       <div className="mb-1.5 px-0.5">
-        <span className="text-[11px] font-medium text-slate-400">
+        <span className="text-[11px] font-medium text-slate-500">
           Advertisement
         </span>
       </div>
@@ -151,7 +176,7 @@ export const GoogleAdBanner: React.FC<GoogleAdBannerProps> = ({
         </div>
       ) : (
         <div className="w-full min-h-[90px] rounded-xl border border-slate-200/80 bg-slate-50/50 px-6 py-4 flex items-center justify-center">
-          <span className="text-xs text-slate-400">
+          <span className="text-xs text-slate-500">
             Sponsored placement · Google AdSense
           </span>
         </div>
@@ -171,17 +196,18 @@ export const CategorySponsoredAdCard: React.FC<CategorySponsoredAdCardProps> = (
 }) => {
   const slotId = CATEGORY_AD_SLOTS[category];
   const categoryLabel = CATEGORY_AD_LABELS[category];
-  const { insRef, isSlotReady, collapsed } = useAdSenseSlot(slotId);
+  const { containerRef, insRef, isSlotReady, collapsed } = useAdSenseSlot(slotId);
 
   if (collapsed) return null;
 
   return (
     <aside
+      ref={containerRef}
       aria-label={`Sponsored ${categoryLabel} placement`}
       className="bg-slate-50/60 rounded-2xl border border-slate-200/80 overflow-hidden flex flex-col justify-between min-h-[320px]"
     >
-      <div className="px-5 pt-4 pb-3 border-b border-slate-200/60 flex items-center justify-between gap-2 text-[11px] text-slate-400">
-        <span className="font-medium text-slate-500">Sponsored</span>
+      <div className="px-5 pt-4 pb-3 border-b border-slate-200/60 flex items-center justify-between gap-2 text-[11px] text-slate-500">
+        <span className="font-medium text-slate-600">Sponsored</span>
         <span className="truncate">{categoryLabel}</span>
       </div>
 
@@ -198,16 +224,16 @@ export const CategorySponsoredAdCard: React.FC<CategorySponsoredAdCardProps> = (
         </div>
       ) : (
         <div className="flex-1 p-6 flex flex-col items-center justify-center text-center">
-          <div className="text-xs font-medium text-slate-600">
+          <div className="text-xs font-medium text-slate-700">
             Featured {categoryLabel} Partner
           </div>
-          <p className="mt-1.5 text-xs text-slate-400 max-w-[220px] leading-relaxed">
+          <p className="mt-1.5 text-xs text-slate-500 max-w-[220px] leading-relaxed">
             Sponsored place slot for {categoryLabel.toLowerCase()} near {areaName} via Google AdSense.
           </p>
         </div>
       )}
 
-      <div className="px-5 py-3 border-t border-slate-200/60 text-[11px] text-slate-400 flex items-center justify-between">
+      <div className="px-5 py-3 border-t border-slate-200/60 text-[11px] text-slate-500 flex items-center justify-between">
         <span>Paid placement</span>
         <span>Google Ads</span>
       </div>

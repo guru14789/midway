@@ -1,7 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { APIProvider } from '@vis.gl/react-google-maps';
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import { AnimatePresence, motion } from 'motion/react';
+import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import {
   ArrowRight,
   Car,
@@ -11,17 +11,34 @@ import {
   Loader2,
   Plus,
   RefreshCw,
-  Share2,
   TrainFront,
   User as UserIcon,
 } from 'lucide-react';
 import { LocationAutocompleteInput } from './components/LocationAutocompleteInput';
 import { InteractiveMidwayMap } from './components/InteractiveMidwayMap';
-import { TravelComparisonSection } from './components/TravelComparisonSection';
-import { PlaceExplorerSection } from './components/PlaceExplorerSection';
-import { MeetupShareCard, SavedFavoritesDrawer } from './components/ShareAndFavoritesBar';
 import { FirstVisitLoader, MidwayLogoMark } from './components/FirstVisitLoader';
 import { GoogleAdBanner } from './components/GoogleAdBanner';
+
+const TravelComparisonSection = lazy(() =>
+  import('./components/TravelComparisonSection').then((m) => ({
+    default: m.TravelComparisonSection,
+  }))
+);
+const PlaceExplorerSection = lazy(() =>
+  import('./components/PlaceExplorerSection').then((m) => ({
+    default: m.PlaceExplorerSection,
+  }))
+);
+const MeetupShareCard = lazy(() =>
+  import('./components/ShareAndFavoritesBar').then((m) => ({
+    default: m.MeetupShareCard,
+  }))
+);
+const SavedFavoritesDrawer = lazy(() =>
+  import('./components/ShareAndFavoritesBar').then((m) => ({
+    default: m.SavedFavoritesDrawer,
+  }))
+);
 import {
   auth,
   createSharedMeetupPlan,
@@ -38,7 +55,6 @@ import {
 import {
   calculateSmartMidpoint,
   decodeGuestSharePayload,
-  encodeGuestSharePayload,
   fetchParticipantRoutes,
   fetchPlacesAroundMidpoint,
   geocodeLocation,
@@ -58,8 +74,8 @@ import type {
 import { PARTICIPANT_COLORS } from './types';
 
 const MAPS_API_KEY = import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '';
+const MAPS_LIBRARIES = ['places', 'marker', 'geometry', 'core'];
 const LOCAL_FAVORITES_KEY = 'midway_local_favorites_v1';
-const HERO_IMAGE_PATH = '/src/assets/images/hero_meetup_courtyard_1797081032845.jpg';
 
 const PRIMARY_TRAVEL_MODES: Array<{
   id: TravelMode;
@@ -155,12 +171,21 @@ export default function App() {
   // Firebase Auth, Favorites & History State
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [isSigningIn, setIsSigningIn] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
   const [favorites, setFavorites] = useState<FavoritePlaceRecord[]>(() => loadLocalFavorites());
   const [isLoadingFavorites, setIsLoadingFavorites] = useState(false);
   const [history, setHistory] = useState<MeetupHistoryRecord[]>([]);
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
   const [favoritesOpen, setFavoritesOpen] = useState(false);
+  const [hasOpenedDrawer, setHasOpenedDrawer] = useState(false);
   const [drawerTab, setDrawerTab] = useState<'saved' | 'history'>('saved');
+
+  const openDrawer = useCallback((tab: 'saved' | 'history') => {
+    setHasOpenedDrawer(true);
+    setDrawerTab(tab);
+    setFavoritesOpen(true);
+  }, []);
   const activeHistoryIdRef = useRef<string | null>(null);
 
   // Planner State
@@ -168,7 +193,6 @@ export default function App() {
   const [defaultTravelMode, setDefaultTravelMode] = useState<TravelMode>('DRIVE');
   const [isCalculating, setIsCalculating] = useState(false);
   const [plannerError, setPlannerError] = useState<string | null>(null);
-  const [heroImgFailed, setHeroImgFailed] = useState(false);
 
   // Results State
   const [geographicMidpoint, setGeographicMidpoint] = useState<LatLng | null>(null);
@@ -184,13 +208,10 @@ export default function App() {
   const [isLoadingRoutes, setIsLoadingRoutes] = useState(false);
   const [needsRecalc, setNeedsRecalc] = useState(false);
 
-  // Share State
-  const [cloudShareUrl, setCloudShareUrl] = useState<string>('');
-  const [isGeneratingLink, setIsGeneratingLink] = useState(false);
-
   const resultsRef = useRef<HTMLDivElement>(null);
   const lastPlacesKeyRef = useRef<string>('');
   const lastRoutesKeyRef = useRef<string>('');
+  const fetchedPlacesRadiusRef = useRef<number>(5000);
   const hasCalculatedOnceRef = useRef(false);
 
   // Listen for Google Maps Platform Demo Key quota events
@@ -209,15 +230,21 @@ export default function App() {
     return unsub;
   }, []);
 
+  const prevUserUidRef = useRef<string | null>(null);
+
   // Load Firestore favorites & meetup history when signed in
   useEffect(() => {
     if (!authReady) return;
     if (!user) {
-      setFavorites(loadLocalFavorites());
-      setHistory([]);
-      activeHistoryIdRef.current = null;
+      if (prevUserUidRef.current !== null) {
+        prevUserUidRef.current = null;
+        setFavorites(loadLocalFavorites());
+        setHistory([]);
+        activeHistoryIdRef.current = null;
+      }
       return;
     }
+    prevUserUidRef.current = user.uid;
     let cancelled = false;
     setIsLoadingFavorites(true);
     setIsLoadingHistory(true);
@@ -300,7 +327,9 @@ export default function App() {
       setPlannerError(null);
       setIsCalculating(true);
       setNeedsRecalc(false);
-      setCloudShareUrl('');
+      if (saveToHistory) {
+        activeHistoryIdRef.current = null;
+      }
 
       try {
         // Resolve any typed locations that haven't been geocoded via autocomplete yet
@@ -340,9 +369,14 @@ export default function App() {
         setActiveCategory('all');
         setPlaces(result.initialPlaces || []);
         setPlacesError(null);
+        setRoutes([]);
+        lastRoutesKeyRef.current = '';
+
+        const initialRadius = result.placesRadiusMeters ?? result.searchRadiusMeters ?? 5000;
+        fetchedPlacesRadiusRef.current = initialRadius;
 
         if (bestArea) {
-          lastPlacesKeyRef.current = `${bestArea.location.lat.toFixed(4)},${bestArea.location.lng.toFixed(4)}:all:${maxDistanceMeters}:${modeToUse}`;
+          lastPlacesKeyRef.current = `${bestArea.location.lat.toFixed(4)},${bestArea.location.lng.toFixed(4)}:all:${initialRadius}:${modeToUse}`;
           void loadRoutesForTarget(resolvedParticipants, bestArea.location, modeToUse);
 
           // Automatically record search in signed-in user's Firestore history
@@ -393,15 +427,19 @@ export default function App() {
         setIsCalculating(false);
       }
     },
-    [participants, defaultTravelMode, maxDistanceMeters, loadRoutesForTarget, user]
+    [participants, defaultTravelMode, loadRoutesForTarget, user]
   );
+
+  const sharedPlanLoadedRef = useRef(false);
 
   // Restore Shared Meetup Plan from URL (?plan=<firestoreId> or ?share=<encoded>)
   useEffect(() => {
+    if (sharedPlanLoadedRef.current) return;
     const params = new URLSearchParams(window.location.search);
     const planId = params.get('plan');
     const encoded = params.get('share');
     if (!planId && !encoded) return;
+    sharedPlanLoadedRef.current = true;
 
     const applySharedPlan = (plan: SharedMeetupPayload) => {
       if (!plan.participants || plan.participants.length < 2) return;
@@ -415,7 +453,7 @@ export default function App() {
       }));
       setParticipants(hydrated);
       setDefaultTravelMode(plan.travelMode || 'DRIVE');
-      void runMidpointCalculation(hydrated, plan.travelMode || 'DRIVE', false);
+      void runMidpointCalculation(hydrated, plan.travelMode || 'DRIVE', false, false);
     };
 
     if (planId) {
@@ -448,8 +486,10 @@ export default function App() {
       setPlacesError(null);
       try {
         const fetched = await fetchPlacesAroundMidpoint(area.location, cat, radius, mode);
+        fetchedPlacesRadiusRef.current = radius;
         setPlaces(fetched);
       } catch (err) {
+        lastPlacesKeyRef.current = '';
         setPlacesError(
           err instanceof Error ? err.message : 'Unable to fetch nearby recommendations.'
         );
@@ -503,21 +543,19 @@ export default function App() {
     const synced = participants.map((p) => ({ ...p, travelMode: undefined }));
     setParticipants(synced);
     if (hasCalculatedOnceRef.current && synced.filter((p) => p.location).length >= 2) {
-      void runMidpointCalculation(synced, mode, false);
+      void runMidpointCalculation(synced, mode, false, false);
     }
   };
 
   const handleSelectArea = (area: CandidateArea) => {
     setActiveAreaId(area.id);
     setSelectedPlace(null);
-    setCloudShareUrl('');
     void loadRoutesForTarget(participants, area.location, defaultTravelMode);
     void refreshPlaces(area, activeCategory, maxDistanceMeters, defaultTravelMode);
   };
 
   const handleSelectPlace = (place: PlaceRecommendation) => {
     setSelectedPlace(place);
-    setCloudShareUrl('');
     void loadRoutesForTarget(participants, place.location, defaultTravelMode);
 
     if (user && user.emailVerified && activeHistoryIdRef.current) {
@@ -563,15 +601,17 @@ export default function App() {
   };
 
   const handleDeleteHistoryItem = async (item: MeetupHistoryRecord) => {
+    const previous = history;
     setHistory((prev) => prev.filter((h) => h.id !== item.id));
     if (activeHistoryIdRef.current === item.id) {
       activeHistoryIdRef.current = null;
     }
-    if (user) {
+    if (user && user.emailVerified) {
       try {
         await deleteMeetupHistoryItem(item.id);
       } catch (err) {
         console.error('Could not delete meetup history item:', err);
+        setHistory(previous);
       }
     }
   };
@@ -585,21 +625,24 @@ export default function App() {
 
   const handleMaxDistanceChange = (meters: number) => {
     setMaxDistanceMeters(meters);
-    if (activeArea && meters > 5000) {
+    if (activeArea && meters > fetchedPlacesRadiusRef.current) {
       void refreshPlaces(activeArea, activeCategory, meters, defaultTravelMode);
     }
   };
 
   const handleToggleFavorite = async (place: PlaceRecommendation) => {
     const existing = favorites.find((f) => f.placeId === place.id);
+    const canSyncCloud = Boolean(user && user.emailVerified);
     if (existing) {
+      const previous = favorites;
       const next = favorites.filter((f) => f.placeId !== place.id);
       setFavorites(next);
-      if (user) {
+      if (canSyncCloud && existing.ownerId === user?.uid) {
         try {
           await removeFavoritePlace(existing.id);
         } catch (err) {
           console.error('Failed to remove favorite from Firestore:', err);
+          setFavorites(previous);
         }
       } else {
         saveLocalFavorites(next);
@@ -607,10 +650,10 @@ export default function App() {
       return;
     }
 
-    if (user) {
+    if (canSyncCloud && user) {
       try {
         const saved = await saveFavoritePlace(user.uid, place);
-        setFavorites((prev) => [saved, ...prev]);
+        setFavorites((prev) => [saved, ...prev.filter((f) => f.placeId !== saved.placeId)]);
       } catch (err) {
         console.error('Failed to save favorite to Firestore:', err);
       }
@@ -633,84 +676,58 @@ export default function App() {
   };
 
   const handleRemoveFavoriteRecord = async (fav: FavoritePlaceRecord) => {
+    const previous = favorites;
     const next = favorites.filter((f) => f.id !== fav.id);
     setFavorites(next);
-    if (user && fav.ownerId === user.uid) {
+    if (user && user.emailVerified && fav.ownerId === user.uid) {
       try {
         await removeFavoritePlace(fav.id);
       } catch (err) {
         console.error('Failed to delete favorite:', err);
+        setFavorites(previous);
       }
     } else {
       saveLocalFavorites(next);
     }
   };
 
-  const buildCurrentSharePayload = (): SharedMeetupPayload | null => {
-    if (!activeArea) return null;
-    const pinned = participants.filter((p) => p.location !== null);
-    if (pinned.length < 2) return null;
-    return {
-      title: selectedPlace
-        ? `Meet at ${selectedPlace.name}`
-        : `Meet around ${activeArea.name}`,
-      travelMode: defaultTravelMode,
-      participants: pinned.map((p) => ({
-        name: p.name,
-        label: p.formattedAddress || p.query,
-        lat: p.location!.lat,
-        lng: p.location!.lng,
-        color: p.color,
-      })),
-      areaName: activeArea.name,
-      midpointLat: activeArea.location.lat,
-      midpointLng: activeArea.location.lng,
-      selectedPlaceId: selectedPlace?.id,
-      selectedPlaceName: selectedPlace?.name,
-      selectedPlaceAddress: selectedPlace?.shortAddress || selectedPlace?.address,
-    };
-  };
-
-  const computedGuestShareLink = useMemo(() => {
-    const payload = buildCurrentSharePayload();
-    if (!payload) return window.location.origin;
-    const encoded = encodeGuestSharePayload(payload);
-    return `${window.location.origin}${window.location.pathname}?share=${encoded}`;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeArea, selectedPlace, participants, defaultTravelMode]);
-
-  const handleGenerateShareLink = async (): Promise<string> => {
-    if (cloudShareUrl) return cloudShareUrl;
-    const payload = buildCurrentSharePayload();
-    if (!payload) return window.location.href;
-
-    if (user && user.emailVerified) {
-      setIsGeneratingLink(true);
-      try {
-        const meetupId = await createSharedMeetupPlan(user.uid, payload);
-        const url = `${window.location.origin}${window.location.pathname}?plan=${meetupId}`;
-        setCloudShareUrl(url);
-        return url;
-      } catch (err) {
-        console.error('Falling back to URL-encoded share link:', err);
-        return computedGuestShareLink;
-      } finally {
-        setIsGeneratingLink(false);
-      }
-    }
-
-    return computedGuestShareLink;
-  };
-
   const handleSignIn = async () => {
+    if (isSigningIn) return;
+    setAuthError(null);
+    setIsSigningIn(true);
     try {
       await signInWithGoogle();
-    } catch (err) {
+    } catch (err: unknown) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        return;
+      }
+      if (code === 'auth/unauthorized-domain') {
+        setAuthError(
+          `Google Sign-in is not yet authorized for ${window.location.hostname}. Add this domain in Firebase Console → Authentication → Settings → Authorized domains.`
+        );
+      } else if (code === 'auth/popup-blocked') {
+        setAuthError(
+          'Sign-in pop-up was blocked by your browser. Please allow pop-ups or open the site in Chrome/Safari.'
+        );
+      } else if (code === 'auth/operation-not-supported-in-this-environment') {
+        setAuthError(
+          'Sign-in is not supported in this in-app browser. Please open Midway in Chrome or Safari to sign in.'
+        );
+      } else {
+        setAuthError('Unable to complete Google sign-in right now. Please try again.');
+      }
       console.error('Google sign-in failed:', err);
+    } finally {
+      setIsSigningIn(false);
     }
   };
 
   const handleSignOut = async () => {
+    setAuthError(null);
     try {
       await signOutUser();
     } catch (err) {
@@ -718,13 +735,19 @@ export default function App() {
     }
   };
 
-  const activeShareLink = cloudShareUrl || computedGuestShareLink;
   const hasResults = candidates.length > 0 && activeArea !== null;
 
   return (
-    <APIProvider apiKey={MAPS_API_KEY} libraries={['places', 'marker', 'geometry', 'core']}>
+    <MotionConfig reducedMotion="user">
+    <APIProvider apiKey={MAPS_API_KEY} libraries={MAPS_LIBRARIES}>
       <FirstVisitLoader />
       <div className="min-h-screen midway-canvas text-slate-900 flex flex-col">
+        <a
+          href="#main-content"
+          className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:px-4 focus:py-2 focus:rounded-lg focus:bg-slate-950 focus:text-white focus:text-xs focus:font-semibold"
+        >
+          Skip to main content
+        </a>
         {/* Tier-1 & Tier-2 Google Maps Platform Demo Key Quota Banner */}
         {quotaExceeded && (
           <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
@@ -756,7 +779,10 @@ export default function App() {
             </a>
 
             {/* Zone 2: Clean single-line navigation links */}
-            <nav className="hidden md:flex items-center gap-8 text-sm font-medium text-slate-500">
+            <nav
+              aria-label="Primary navigation"
+              className="hidden md:flex items-center gap-8 text-sm font-medium text-slate-600"
+            >
               <a
                 href="#planner"
                 className="hover:text-slate-950 transition-colors whitespace-nowrap shrink-0"
@@ -783,10 +809,7 @@ export default function App() {
               </a>
               <button
                 type="button"
-                onClick={() => {
-                  setDrawerTab('saved');
-                  setFavoritesOpen(true);
-                }}
+                onClick={() => openDrawer('saved')}
                 className="hover:text-slate-950 transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5"
               >
                 Saved
@@ -799,10 +822,7 @@ export default function App() {
               {user && (
                 <button
                   type="button"
-                  onClick={() => {
-                    setDrawerTab('history');
-                    setFavoritesOpen(true);
-                  }}
+                  onClick={() => openDrawer('history')}
                   className="hover:text-slate-950 transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5"
                 >
                   History
@@ -815,15 +835,27 @@ export default function App() {
               )}
             </nav>
 
-            {/* Zone 3: 1 Primary Action */}
-            <div className="shrink-0">
+            {/* Zone 3: Primary Action (+ mobile Saved drawer trigger for signed-out guests) */}
+            <div className="shrink-0 flex items-center gap-2">
+              {!user && (
+                <button
+                  type="button"
+                  onClick={() => openDrawer('saved')}
+                  aria-label="Open saved places"
+                  className="md:hidden inline-flex items-center gap-1 p-2 rounded-lg border border-slate-200 text-slate-600 hover:text-slate-950 hover:border-slate-300 transition-colors"
+                >
+                  <Heart className="w-4 h-4" />
+                  {favorites.length > 0 && (
+                    <span className="font-mono text-[11px] tabular-nums text-indigo-600">
+                      {favorites.length}
+                    </span>
+                  )}
+                </button>
+              )}
               {user ? (
                 <button
                   type="button"
-                  onClick={() => {
-                    setDrawerTab('history');
-                    setFavoritesOpen(true);
-                  }}
+                  onClick={() => openDrawer('history')}
                   className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-white border border-slate-200 text-xs font-medium text-slate-800 hover:border-slate-300 transition-colors whitespace-nowrap shrink-0"
                 >
                   <UserIcon className="w-3.5 h-3.5 text-slate-500" />
@@ -834,18 +866,47 @@ export default function App() {
               ) : (
                 <button
                   type="button"
+                  disabled={isSigningIn}
                   onClick={() => void handleSignIn()}
-                  className="px-4 py-2 rounded-lg bg-slate-950 text-white text-xs font-medium hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+                  className="px-4 py-2 rounded-lg bg-slate-950 text-white text-xs font-medium hover:bg-slate-800 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5"
                 >
-                  Sign in
+                  {isSigningIn && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  {isSigningIn ? 'Signing in...' : 'Sign in'}
                 </button>
               )}
             </div>
           </div>
         </header>
 
+        <AnimatePresence>
+          {authError && (
+            <motion.div
+              role="alert"
+              initial={{ opacity: 0, y: -8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+              className="bg-amber-50 border-b border-amber-200 text-amber-950 px-5 py-2.5 text-xs sm:text-sm"
+            >
+              <div className="max-w-7xl mx-auto flex items-center justify-between gap-4">
+                <span>{authError}</span>
+                <button
+                  type="button"
+                  onClick={() => setAuthError(null)}
+                  className="text-xs font-semibold text-amber-900 hover:underline whitespace-nowrap shrink-0"
+                >
+                  Dismiss
+                </button>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
         {/* Main Content */}
-        <main className="flex-1 max-w-7xl w-full mx-auto px-5 sm:px-8 pt-10 pb-16 sm:pt-16 sm:pb-24 space-y-20">
+        <main
+          id="main-content"
+          className="flex-1 max-w-7xl w-full mx-auto px-5 sm:px-8 pt-10 pb-16 sm:pt-16 sm:pb-24 space-y-20"
+        >
           {/* Hero & Multi-Friend Location Planner + Live Interactive Map */}
           <section id="planner" className="scroll-mt-24">
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-stretch">
@@ -855,7 +916,7 @@ export default function App() {
                   <h1 className="font-display font-bold tracking-[-0.03em] text-slate-950 leading-[1.06] text-[clamp(2.1rem,3.4vw,3.2rem)] text-balance">
                     Your plans. Our midpoint. One perfect meetup.
                   </h1>
-                  <p className="mt-4 text-base sm:text-[17px] text-slate-500 max-w-lg leading-relaxed">
+                  <p className="mt-4 text-base sm:text-[17px] text-slate-600 max-w-lg leading-relaxed">
                     Enter your locations. We&apos;ll find the perfect place for everyone to meet.
                   </p>
                 </div>
@@ -869,17 +930,26 @@ export default function App() {
                   className="mt-9 bg-white border border-slate-200/90 rounded-2xl p-6 sm:p-8 shadow-[0_1px_2px_rgba(15,23,42,0.03),0_16px_40px_-16px_rgba(15,23,42,0.07)] space-y-6"
                 >
                   <div className="space-y-4">
-                    {participants.map((p, idx) => (
-                      <LocationAutocompleteInput
-                        key={p.id}
-                        participant={p}
-                        index={idx}
-                        canRemove={participants.length > 2}
-                        defaultTravelMode={defaultTravelMode}
-                        onUpdate={handleUpdateParticipant}
-                        onRemove={handleRemoveParticipant}
-                      />
-                    ))}
+                    <AnimatePresence initial={false}>
+                      {participants.map((p, idx) => (
+                        <motion.div
+                          key={p.id}
+                          initial={{ opacity: 0, y: -8 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          exit={{ opacity: 0, y: -6, transition: { duration: 0.16 } }}
+                          transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+                        >
+                          <LocationAutocompleteInput
+                            participant={p}
+                            index={idx}
+                            canRemove={participants.length > 2}
+                            defaultTravelMode={defaultTravelMode}
+                            onUpdate={handleUpdateParticipant}
+                            onRemove={handleRemoveParticipant}
+                          />
+                        </motion.div>
+                      ))}
+                    </AnimatePresence>
                   </div>
 
                   {/* Add Friend + Global Travel Preference */}
@@ -903,47 +973,73 @@ export default function App() {
                             key={id}
                             type="button"
                             onClick={() => handleGlobalTravelModeChange(id)}
-                            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                            className={`relative inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                               active
-                                ? 'bg-white text-slate-950 shadow-xs'
+                                ? 'text-slate-950'
                                 : 'text-slate-500 hover:text-slate-900'
                             }`}
                           >
-                            <Icon className="w-3.5 h-3.5" />
-                            <span className="hidden sm:inline">{label}</span>
+                            {active && (
+                              <motion.span
+                                layoutId="global-travel-mode"
+                                transition={{ type: 'spring', stiffness: 460, damping: 34 }}
+                                className="absolute inset-0 bg-white rounded-md shadow-xs"
+                              />
+                            )}
+                            <span className="relative z-10 inline-flex items-center gap-1.5">
+                              <Icon className="w-3.5 h-3.5" />
+                              <span className="hidden sm:inline">{label}</span>
+                            </span>
                           </button>
                         );
                       })}
                     </div>
                   </div>
 
-                  {plannerError && (
-                    <div
-                      role="alert"
-                      className="text-xs text-rose-700 bg-rose-50/80 border border-rose-200 rounded-xl px-4 py-3"
-                    >
-                      {plannerError}
-                    </div>
-                  )}
-
-                  {needsRecalc && hasResults && (
-                    <div className="text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 flex items-center justify-between gap-3">
-                      <span>Locations or travel modes changed.</span>
-                      <button
-                        type="submit"
-                        className="inline-flex items-center gap-1 font-semibold text-indigo-600 hover:text-indigo-700 whitespace-nowrap"
+                  <AnimatePresence>
+                    {plannerError && (
+                      <motion.div
+                        role="alert"
+                        initial={{ opacity: 0, y: -6 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={{ opacity: 0, y: -4 }}
+                        transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+                        className="text-xs text-rose-700 bg-rose-50/80 border border-rose-200 rounded-xl px-4 py-3"
                       >
-                        <RefreshCw className="w-3.5 h-3.5" />
-                        Recalculate
-                      </button>
-                    </div>
-                  )}
+                        {plannerError}
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+
+                  <AnimatePresence>
+                    {needsRecalc && hasResults && (
+                      <motion.div
+                        initial={{ opacity: 0, y: -6 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={{ opacity: 0, y: -4 }}
+                        transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+                        className="text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 flex items-center justify-between gap-3"
+                      >
+                        <span>Locations or travel modes changed.</span>
+                        <button
+                          type="submit"
+                          className="inline-flex items-center gap-1 font-semibold text-indigo-600 hover:text-indigo-700 whitespace-nowrap"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          Recalculate
+                        </button>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
 
                   {/* Primary CTA */}
-                  <button
+                  <motion.button
                     type="submit"
                     disabled={isCalculating}
-                    className="w-full py-3.5 px-6 rounded-xl bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700 disabled:opacity-60 transition-colors flex items-center justify-center gap-2 whitespace-nowrap shadow-xs"
+                    whileHover={isCalculating ? undefined : { y: -1 }}
+                    whileTap={isCalculating ? undefined : { scale: 0.99 }}
+                    transition={{ duration: 0.15 }}
+                    className="group w-full py-3.5 px-6 rounded-xl bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700 disabled:opacity-60 transition-colors flex items-center justify-center gap-2 whitespace-nowrap shadow-xs"
                   >
                     {isCalculating ? (
                       <>
@@ -953,15 +1049,18 @@ export default function App() {
                     ) : (
                       <>
                         Find Our Midpoint
-                        <ArrowRight className="w-4 h-4" />
+                        <ArrowRight className="w-4 h-4 transition-transform duration-200 group-hover:translate-x-0.5" />
                       </>
                     )}
-                  </button>
+                  </motion.button>
                 </form>
               </div>
 
               {/* Right Column: Live Interactive Map */}
-              <div id="map" className="lg:col-span-6 flex flex-col scroll-mt-24">
+              <div
+                id="map"
+                className="lg:col-span-6 flex flex-col scroll-mt-24"
+              >
                 <InteractiveMidwayMap
                   participants={participants}
                   activeArea={activeArea}
@@ -978,88 +1077,95 @@ export default function App() {
             {/* Quiet Editorial Overview Strip (Pre-calculation landing context) */}
             {!hasResults && (
               <div className="mt-16 pt-10 border-t border-slate-200/80 grid grid-cols-1 md:grid-cols-3 gap-8 lg:gap-12">
-                <div>
-                  <div className="font-mono text-xs text-slate-400 tabular-nums">01</div>
-                  <h2 className="mt-2 font-display text-base font-semibold text-slate-950">
-                    Fair travel times
-                  </h2>
-                  <p className="mt-1.5 text-sm text-slate-500 leading-relaxed">
-                    Compares real road and public transport times for every participant so no one takes an unfair detour.
-                  </p>
-                </div>
-                <div>
-                  <div className="font-mono text-xs text-slate-400 tabular-nums">02</div>
-                  <h2 className="mt-2 font-display text-base font-semibold text-slate-950">
-                    Practical meeting hubs
-                  </h2>
-                  <p className="mt-1.5 text-sm text-slate-500 leading-relaxed">
-                    Ranks accessible neighborhoods and transit-connected areas instead of dropping a pin on an empty midpoint.
-                  </p>
-                </div>
-                <div>
-                  <div className="font-mono text-xs text-slate-400 tabular-nums">03</div>
-                  <h2 className="mt-2 font-display text-base font-semibold text-slate-950">
-                    Curated nearby places
-                  </h2>
-                  <p className="mt-1.5 text-sm text-slate-500 leading-relaxed">
-                    Explore top-rated restaurants, sports turfs, cafes, and hangout spots around the hub and share in one tap.
-                  </p>
-                </div>
+                {[
+                  {
+                    step: '01',
+                    title: 'Fair travel times',
+                    desc: 'Compares real road and public transport times for every participant so no one takes an unfair detour.',
+                  },
+                  {
+                    step: '02',
+                    title: 'Practical meeting hubs',
+                    desc: 'Ranks accessible neighborhoods and transit-connected areas instead of dropping a pin on an empty midpoint.',
+                  },
+                  {
+                    step: '03',
+                    title: 'Curated nearby places',
+                    desc: 'Explore top-rated restaurants, sports turfs, cafes, and hangout spots around the hub and share in one tap.',
+                  },
+                ].map((item) => (
+                  <div key={item.step}>
+                    <div className="font-mono text-xs text-slate-500 tabular-nums">{item.step}</div>
+                    <h2 className="mt-2 font-display text-base font-semibold text-slate-950">
+                      {item.title}
+                    </h2>
+                    <p className="mt-1.5 text-sm text-slate-600 leading-relaxed">{item.desc}</p>
+                  </div>
+                ))}
               </div>
             )}
           </section>
 
           {/* Selected Meetup Venue + Comparison + Places (Displayed directly below the map once calculated) */}
           {hasResults && activeArea && (
-            <motion.div
-              ref={resultsRef}
-              initial={{ opacity: 0, y: 12 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.28 }}
-              className="space-y-16"
+            <Suspense
+              fallback={
+                <div className="py-12 flex items-center justify-center text-sm text-slate-600 gap-2">
+                  <Loader2 className="w-4 h-4 text-indigo-600 animate-spin" />
+                  Loading midpoint results...
+                </div>
+              }
             >
-              {/* Selected Meetup Venue & Direct Google Maps Location Sharing */}
-              <MeetupShareCard
-                area={activeArea}
-                selectedPlace={selectedPlace}
-                participants={participants}
-                routes={routes}
-              />
+              <motion.div
+                ref={resultsRef}
+                initial={{ opacity: 0, y: 12 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.28 }}
+                className="space-y-16"
+              >
+                {/* Selected Meetup Venue & Direct Google Maps Location Sharing */}
+                <MeetupShareCard
+                  area={activeArea}
+                  selectedPlace={selectedPlace}
+                  participants={participants}
+                  routes={routes}
+                />
 
-              {/* Compare Travel Convenience Section */}
-              <TravelComparisonSection
-                candidates={candidates}
-                activeAreaId={activeArea.id}
-                onSelectArea={handleSelectArea}
-              />
+                {/* Compare Travel Convenience Section */}
+                <TravelComparisonSection
+                  candidates={candidates}
+                  activeAreaId={activeArea.id}
+                  onSelectArea={handleSelectArea}
+                />
 
-              {/* Explore Nearby Places + Smart Filters + Surprise Us */}
-              <PlaceExplorerSection
-                areaName={activeArea.name}
-                places={places}
-                activeCategory={activeCategory}
-                isLoadingPlaces={isLoadingPlaces}
-                placesError={placesError}
-                selectedPlaceId={selectedPlace?.id || null}
-                favoritePlaceIds={favoritePlaceIds}
-                travelMode={defaultTravelMode}
-                maxDistanceMeters={maxDistanceMeters}
-                onCategoryChange={handleCategoryChange}
-                onMaxDistanceChange={handleMaxDistanceChange}
-                onTravelModeChange={handleGlobalTravelModeChange}
-                onSelectPlace={handleSelectPlace}
-                onToggleFavorite={handleToggleFavorite}
-                onRetryPlaces={() =>
-                  void refreshPlaces(
-                    activeArea,
-                    activeCategory,
-                    maxDistanceMeters,
-                    defaultTravelMode,
-                    true
-                  )
-                }
-              />
-            </motion.div>
+                {/* Explore Nearby Places + Smart Filters + Surprise Us */}
+                <PlaceExplorerSection
+                  areaName={activeArea.name}
+                  places={places}
+                  activeCategory={activeCategory}
+                  isLoadingPlaces={isLoadingPlaces}
+                  placesError={placesError}
+                  selectedPlaceId={selectedPlace?.id || null}
+                  favoritePlaceIds={favoritePlaceIds}
+                  travelMode={defaultTravelMode}
+                  maxDistanceMeters={maxDistanceMeters}
+                  onCategoryChange={handleCategoryChange}
+                  onMaxDistanceChange={handleMaxDistanceChange}
+                  onTravelModeChange={handleGlobalTravelModeChange}
+                  onSelectPlace={handleSelectPlace}
+                  onToggleFavorite={handleToggleFavorite}
+                  onRetryPlaces={() =>
+                    void refreshPlaces(
+                      activeArea,
+                      activeCategory,
+                      maxDistanceMeters,
+                      defaultTravelMode,
+                      true
+                    )
+                  }
+                />
+              </motion.div>
+            </Suspense>
           )}
 
           {/* Non-intrusive below-the-fold Google AdSense slot */}
@@ -1101,24 +1207,29 @@ export default function App() {
           </div>
         </footer>
 
-        {/* Saved Favorites & History Drawer */}
-        <SavedFavoritesDrawer
-          open={favoritesOpen}
-          activeTab={drawerTab}
-          onTabChange={setDrawerTab}
-          user={user}
-          favorites={favorites}
-          isLoading={isLoadingFavorites}
-          history={history}
-          isLoadingHistory={isLoadingHistory}
-          onClose={() => setFavoritesOpen(false)}
-          onSignIn={() => void handleSignIn()}
-          onSignOut={() => void handleSignOut()}
-          onRemoveFavorite={(fav) => void handleRemoveFavoriteRecord(fav)}
-          onOpenHistoryItem={handleOpenHistoryItem}
-          onDeleteHistoryItem={(item) => void handleDeleteHistoryItem(item)}
-        />
+        {/* Saved Favorites & History Drawer (code-split, mounted on first open) */}
+        {hasOpenedDrawer && (
+          <Suspense fallback={null}>
+            <SavedFavoritesDrawer
+              open={favoritesOpen}
+              activeTab={drawerTab}
+              onTabChange={setDrawerTab}
+              user={user}
+              favorites={favorites}
+              isLoading={isLoadingFavorites}
+              history={history}
+              isLoadingHistory={isLoadingHistory}
+              onClose={() => setFavoritesOpen(false)}
+              onSignIn={() => void handleSignIn()}
+              onSignOut={() => void handleSignOut()}
+              onRemoveFavorite={(fav) => void handleRemoveFavoriteRecord(fav)}
+              onOpenHistoryItem={handleOpenHistoryItem}
+              onDeleteHistoryItem={(item) => void handleDeleteHistoryItem(item)}
+            />
+          </Suspense>
+        )}
       </div>
     </APIProvider>
+    </MotionConfig>
   );
 }

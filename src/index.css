@@ -101,13 +101,13 @@
 .midway-logo-path {
   stroke-dasharray: 102;
   stroke-dashoffset: 102;
-  animation: midway-path-draw 1.1s cubic-bezier(0.22, 1, 0.36, 1) 0.12s forwards;
+  animation: midway-path-draw 0.68s cubic-bezier(0.22, 1, 0.36, 1) 0.05s forwards;
 }
 
 .midway-logo-dot {
   transform-origin: 48px 65px;
   opacity: 0;
-  animation: midway-dot-create 0.5s cubic-bezier(0.16, 1, 0.3, 1) 0.9s forwards;
+  animation: midway-dot-create 0.32s cubic-bezier(0.16, 1, 0.3, 1) 0.52s forwards;
 }
 
 .midway-loader-halo {
@@ -119,19 +119,76 @@
   );
   opacity: 0;
   will-change: opacity;
-  animation: midway-glow-halo 1.9s cubic-bezier(0.45, 0.05, 0.55, 0.95) 1.05s infinite;
+  animation: midway-glow-halo 0.52s cubic-bezier(0.45, 0.05, 0.55, 0.95) 0.55s 1 forwards;
 }
 
 .midway-loader-bloom {
   filter: blur(12px);
   opacity: 0;
   will-change: opacity;
-  animation: midway-glow-bloom 1.9s cubic-bezier(0.45, 0.05, 0.55, 0.95) 1.05s infinite;
+  animation: midway-glow-bloom 0.52s cubic-bezier(0.45, 0.05, 0.55, 0.95) 0.55s 1 forwards;
 }
 
 .midway-loader-mark {
   will-change: filter;
-  animation: midway-mark-bright 1.9s cubic-bezier(0.45, 0.05, 0.55, 0.95) 1.05s infinite;
+  animation: midway-mark-bright 0.52s cubic-bezier(0.45, 0.05, 0.55, 0.95) 0.55s 1 forwards;
+}
+
+@layer components {
+  .star-border {
+    position: relative;
+    isolation: isolate;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    margin: 0;
+    padding: 0.875rem 1.5rem;
+    border: 0;
+    border-radius: var(--star-border-radius);
+    background: var(--star-border-surface);
+    color: var(--star-border-text);
+    font: inherit;
+    font-weight: 500;
+    line-height: 1.25;
+    text-decoration: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .star-border::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    box-shadow: inset 0 0 0 var(--star-border-thickness) var(--star-border-track);
+    pointer-events: none;
+  }
+
+  .star-border__light {
+    position: absolute;
+    top: -48px;
+    left: -48px;
+    z-index: 2;
+    width: calc(100% + 96px);
+    height: calc(100% + 96px);
+    pointer-events: none;
+  }
+
+  button.star-border,
+  a.star-border {
+    cursor: pointer;
+  }
+
+  .star-border:focus-visible {
+    outline: 2px solid var(--star-border-track);
+    outline-offset: 3px;
+  }
+
+  .star-border:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

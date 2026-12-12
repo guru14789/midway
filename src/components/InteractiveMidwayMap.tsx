@@ -7,7 +7,8 @@ import {
   useMapsLibrary,
 } from '@vis.gl/react-google-maps';
 import { ExternalLink, Navigation, Star } from 'lucide-react';
-import { formatDistance, formatDuration } from '../services/mapsApi';
+import { formatDistance, formatDuration, isSafeHttpUrl } from '../services/mapsApi';
+import StarBorder from './StarBorder';
 import type {
   CandidateArea,
   ComputedParticipantRoute,
@@ -28,6 +29,8 @@ interface InteractiveMidwayMapProps {
 }
 
 const DEFAULT_CENTER: LatLng = { lat: 12.9716, lng: 77.5946 };
+const MAP_ATTRIBUTION_IDS = ['gmp_mcp_codeassist_v1_aistudio'];
+const MAP_CONTAINER_STYLE: React.CSSProperties = { width: '100%', height: '100%' };
 
 function MapPolylinesAndBounds({
   participants,
@@ -60,12 +63,15 @@ function MapPolylinesAndBounds({
   const lastFittedKeyRef = useRef<string>('');
 
   useEffect(() => {
-    if (!map || !coreLib || !boundsKey || boundsKey === lastFittedKeyRef.current) return;
     const pts: LatLng[] = participants
       .filter((p) => p.location !== null)
       .map((p) => p.location!);
     if (targetLocation) pts.push(targetLocation);
-    if (pts.length === 0) return;
+    if (pts.length === 0) {
+      lastFittedKeyRef.current = '';
+      return;
+    }
+    if (!map || !coreLib || !boundsKey || boundsKey === lastFittedKeyRef.current) return;
 
     if (pts.length === 1) {
       map.panTo(pts[0]);
@@ -149,14 +155,37 @@ export const InteractiveMidwayMap: React.FC<InteractiveMidwayMapProps> = ({
 }) => {
   const [infoPlace, setInfoPlace] = useState<PlaceRecommendation | null>(null);
 
+  useEffect(() => {
+    setInfoPlace(null);
+  }, [activeArea?.id]);
+
   const pinnedParticipants = participants.filter((p) => p.location !== null);
   const activeTarget = selectedPlace?.location || activeArea?.location || geographicMidpoint;
 
   const initialCenter = activeTarget || pinnedParticipants[0]?.location || DEFAULT_CENTER;
 
   return (
-    <div className="bg-white border border-slate-200/90 rounded-2xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03),0_16px_40px_-16px_rgba(15,23,42,0.07)] flex flex-col h-full">
-      {/* Compact Map Legend Bar */}
+    <StarBorder
+      as="div"
+      theme="dark"
+      color="#ffffff"
+      trailColor="#27272a"
+      backgroundColor="#09090b"
+      borderColor="#09090b"
+      duration={5.6}
+      direction="clockwise"
+      stars={1}
+      trailLength={0.26}
+      thickness={1.5}
+      radius={16}
+      glow={0.85}
+      hover="none"
+      sparkle
+      clickPulse
+      className="flex flex-col items-stretch justify-start gap-0 p-[1.5px] w-full h-full font-normal shadow-[0_0_20px_-4px_rgba(9,9,11,0.42),0_16px_36px_-14px_rgba(9,9,11,0.26)]"
+    >
+      <div className="bg-white text-slate-900 rounded-[14.5px] overflow-hidden flex flex-col flex-1 w-full h-full">
+        {/* Compact Map Legend Bar */}
       <div className="px-5 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3 shrink-0">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-600">
           {pinnedParticipants.length > 0 ? (
@@ -211,11 +240,12 @@ export const InteractiveMidwayMap: React.FC<InteractiveMidwayMapProps> = ({
           mapId="DEMO_MAP_ID"
           defaultCenter={initialCenter}
           defaultZoom={12}
+          reuseMaps
           gestureHandling="greedy"
           streetViewControl={false}
           mapTypeControl={false}
-          internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
-          style={{ width: '100%', height: '100%' }}
+          internalUsageAttributionIds={MAP_ATTRIBUTION_IDS}
+          style={MAP_CONTAINER_STYLE}
         >
           <MapPolylinesAndBounds
             participants={pinnedParticipants}
@@ -332,21 +362,24 @@ export const InteractiveMidwayMap: React.FC<InteractiveMidwayMapProps> = ({
                   >
                     Route everyone here
                   </button>
-                  <a
-                    href={infoPlace.directionsUri}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium text-slate-700 hover:text-indigo-600 whitespace-nowrap"
-                  >
-                    Maps
-                    <ExternalLink className="w-3 h-3" />
-                  </a>
+                  {isSafeHttpUrl(infoPlace.directionsUri) && (
+                    <a
+                      href={infoPlace.directionsUri}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium text-slate-700 hover:text-indigo-600 whitespace-nowrap"
+                    >
+                      Maps
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
                 </div>
               </div>
             </InfoWindow>
           )}
         </GoogleMap>
       </div>
-    </div>
+      </div>
+    </StarBorder>
   );
 };

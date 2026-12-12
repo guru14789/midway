@@ -19,7 +19,7 @@ import {
   Trees,
   Ticket,
 } from 'lucide-react';
-import { formatDistance } from '../services/mapsApi';
+import { formatDistance, isSafeHttpUrl } from '../services/mapsApi';
 import { CategorySponsoredAdCard } from './GoogleAdBanner';
 import type {
   BudgetFilter,
@@ -114,84 +114,88 @@ function PlacePhoto({ place }: { place: PlaceRecommendation }) {
     : null;
 
   const [imgSrc, setImgSrc] = useState<string | null>(proxyUrl);
+  const [imgLoaded, setImgLoaded] = useState(false);
   const [stage, setStage] = useState<'proxy' | 'legacy_js' | 'new_js' | 'failed'>(
     proxyUrl ? 'proxy' : 'legacy_js'
   );
 
   useEffect(() => {
     setImgSrc(proxyUrl);
+    setImgLoaded(false);
     setStage(proxyUrl ? 'proxy' : 'legacy_js');
   }, [place.id, proxyUrl]);
 
-  const fetchLegacyJsPhoto = () => {
-    const PlacesServiceCtor = (placesLib as unknown as {
-      PlacesService?: new (el: HTMLDivElement) => {
-        getDetails: (
-          req: { placeId: string; fields: string[] },
-          cb: (
-            result: {
-              photos?: Array<{ getUrl: (opts: { maxWidth?: number; maxHeight?: number }) => string }>;
-            } | null,
-            status: string
-          ) => void
-        ) => void;
-      };
-    })?.PlacesService;
-
-    if (!PlacesServiceCtor || !place.id) {
-      setStage('new_js');
-      return;
-    }
-
-    try {
-      const svc = new PlacesServiceCtor(getHiddenPlacesDiv());
-      svc.getDetails({ placeId: place.id, fields: ['photos'] }, (res, status) => {
-        if (status === 'OK' && res?.photos?.[0]) {
-          const uri = res.photos[0].getUrl({ maxWidth: 640, maxHeight: 440 });
-          if (uri) {
-            setImgSrc(uri);
-            return;
-          }
-        }
-        setStage('new_js');
-      });
-    } catch {
-      setStage('new_js');
-    }
-  };
-
-  const fetchNewJsPhoto = async () => {
-    try {
-      const PlaceCtor = (placesLib as unknown as {
-        Place?: new (opts: { id: string }) => {
-          fetchFields: (opts: { fields: string[] }) => Promise<void>;
-          photos?: Array<{ getURI: (opts: { maxWidth?: number; maxHeight?: number }) => string }>;
-        };
-      })?.Place;
-
-      if (PlaceCtor && place.id) {
-        const p = new PlaceCtor({ id: place.id });
-        await p.fetchFields({ fields: ['photos'] });
-        const uri = p.photos?.[0]?.getURI({ maxWidth: 640, maxHeight: 440 });
-        if (uri) {
-          setImgSrc(uri);
-          return;
-        }
-      }
-    } catch {
-      // Fall through to clean category card
-    }
-    setStage('failed');
-  };
-
   useEffect(() => {
     if (!placesLib) return;
+    let cancelled = false;
+
     if (stage === 'legacy_js') {
-      fetchLegacyJsPhoto();
+      const PlacesServiceCtor = (placesLib as unknown as {
+        PlacesService?: new (el: HTMLDivElement) => {
+          getDetails: (
+            req: { placeId: string; fields: string[] },
+            cb: (
+              result: {
+                photos?: Array<{ getUrl: (opts: { maxWidth?: number; maxHeight?: number }) => string }>;
+              } | null,
+              status: string
+            ) => void
+          ) => void;
+        };
+      })?.PlacesService;
+
+      if (!PlacesServiceCtor || !place.id) {
+        setStage('new_js');
+        return;
+      }
+
+      try {
+        const svc = new PlacesServiceCtor(getHiddenPlacesDiv());
+        svc.getDetails({ placeId: place.id, fields: ['photos'] }, (res, status) => {
+          if (cancelled) return;
+          if (status === 'OK' && res?.photos?.[0]) {
+            const uri = res.photos[0].getUrl({ maxWidth: 640, maxHeight: 440 });
+            if (uri) {
+              setImgSrc(uri);
+              return;
+            }
+          }
+          setStage('new_js');
+        });
+      } catch {
+        if (!cancelled) setStage('new_js');
+      }
     } else if (stage === 'new_js') {
-      void fetchNewJsPhoto();
+      const loadNewJsPhoto = async () => {
+        try {
+          const PlaceCtor = (placesLib as unknown as {
+            Place?: new (opts: { id: string }) => {
+              fetchFields: (opts: { fields: string[] }) => Promise<void>;
+              photos?: Array<{ getURI: (opts: { maxWidth?: number; maxHeight?: number }) => string }>;
+            };
+          })?.Place;
+
+          if (PlaceCtor && place.id) {
+            const p = new PlaceCtor({ id: place.id });
+            await p.fetchFields({ fields: ['photos'] });
+            if (cancelled) return;
+            const uri = p.photos?.[0]?.getURI({ maxWidth: 640, maxHeight: 440 });
+            if (uri) {
+              setImgSrc(uri);
+              return;
+            }
+          }
+        } catch {
+          // Fall through to clean category card
+        }
+        if (!cancelled) setStage('failed');
+      };
+      void loadNewJsPhoto();
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+
+    return () => {
+      cancelled = true;
+    };
   }, [stage, placesLib, place.id]);
 
   const handleImageError = () => {
@@ -227,16 +231,22 @@ function PlacePhoto({ place }: { place: PlaceRecommendation }) {
   }
 
   return (
-    <div className="relative w-full h-full bg-slate-100">
+    <div className="relative w-full h-full bg-slate-100 overflow-hidden">
       <img
         src={imgSrc}
         alt={place.name}
+        width={640}
+        height={440}
         loading="lazy"
+        decoding="async"
         referrerPolicy="no-referrer"
+        onLoad={() => setImgLoaded(true)}
         onError={handleImageError}
-        className="w-full h-full object-cover"
+        className={`w-full h-full object-cover transition-[opacity,transform] duration-500 ease-out group-hover:scale-[1.03] ${
+          imgLoaded ? 'opacity-100' : 'opacity-0'
+        }`}
       />
-      {place.photoAttributions.length > 0 && (
+      {place.photoAttributions.length > 0 && isSafeHttpUrl(place.photoAttributions[0].uri) && (
         <div className="absolute bottom-1.5 right-2 bg-slate-950/65 text-white/90 text-[10px] px-1.5 py-0.5 rounded">
           Photo:{' '}
           <a
@@ -276,6 +286,11 @@ export const PlaceExplorerSection: React.FC<PlaceExplorerSectionProps> = ({
   const [openNowOnly, setOpenNowOnly] = useState(false);
   const [expandedHoursId, setExpandedHoursId] = useState<string | null>(null);
   const [surprisePlace, setSurprisePlace] = useState<PlaceRecommendation | null>(null);
+
+  useEffect(() => {
+    setSurprisePlace(null);
+    setExpandedHoursId(null);
+  }, [areaName]);
 
   const filteredPlaces = useMemo(() => {
     return places.filter((p) => {
@@ -412,13 +427,20 @@ export const PlaceExplorerSection: React.FC<PlaceExplorerSectionProps> = ({
                     setSubFilter('all');
                     onCategoryChange(tab.id);
                   }}
-                  className={`px-3.5 py-2 rounded-xl text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  className={`relative px-3.5 py-2 rounded-xl text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                     active
-                      ? 'bg-indigo-600 text-white'
+                      ? 'text-white'
                       : 'bg-slate-100/80 text-slate-600 hover:bg-slate-200/70 hover:text-slate-900'
                   }`}
                 >
-                  {tab.label}
+                  {active && (
+                    <motion.span
+                      layoutId="place-category-tab"
+                      transition={{ type: 'spring', stiffness: 460, damping: 34 }}
+                      className="absolute inset-0 bg-indigo-600 rounded-xl"
+                    />
+                  )}
+                  <span className="relative z-10">{tab.label}</span>
                 </button>
               );
             })}
@@ -437,13 +459,20 @@ export const PlaceExplorerSection: React.FC<PlaceExplorerSectionProps> = ({
                   key={opt.id}
                   type="button"
                   onClick={() => setSubFilter(opt.id)}
-                  className={`px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  className={`relative px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                     subFilter === opt.id
-                      ? 'bg-white text-slate-900 shadow-xs'
+                      ? 'text-slate-900'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  {opt.label}
+                  {subFilter === opt.id && (
+                    <motion.span
+                      layoutId="place-food-subfilter"
+                      transition={{ type: 'spring', stiffness: 460, damping: 34 }}
+                      className="absolute inset-0 bg-white rounded-lg shadow-xs"
+                    />
+                  )}
+                  <span className="relative z-10">{opt.label}</span>
                 </button>
               ))}
             </div>
@@ -462,13 +491,20 @@ export const PlaceExplorerSection: React.FC<PlaceExplorerSectionProps> = ({
                   key={opt.id}
                   type="button"
                   onClick={() => setSubFilter(opt.id)}
-                  className={`px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  className={`relative px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                     subFilter === opt.id
-                      ? 'bg-white text-slate-900 shadow-xs'
+                      ? 'text-slate-900'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  {opt.label}
+                  {subFilter === opt.id && (
+                    <motion.span
+                      layoutId="place-fun-subfilter"
+                      transition={{ type: 'spring', stiffness: 460, damping: 34 }}
+                      className="absolute inset-0 bg-white rounded-lg shadow-xs"
+                    />
+                  )}
+                  <span className="relative z-10">{opt.label}</span>
                 </button>
               ))}
             </div>
@@ -485,13 +521,20 @@ export const PlaceExplorerSection: React.FC<PlaceExplorerSectionProps> = ({
                 key={opt.id}
                 type="button"
                 onClick={() => setBudgetFilter(opt.id)}
-                className={`px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                className={`relative px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   budgetFilter === opt.id
-                    ? 'bg-slate-900 text-white'
+                    ? 'text-white'
                     : 'bg-slate-50 text-slate-600 border border-slate-200/80 hover:border-slate-300'
                 }`}
               >
-                {opt.label}
+                {budgetFilter === opt.id && (
+                  <motion.span
+                    layoutId="place-budget-pill"
+                    transition={{ type: 'spring', stiffness: 460, damping: 34 }}
+                    className="absolute inset-0 bg-slate-900 rounded-lg"
+                  />
+                )}
+                <span className="relative z-10">{opt.label}</span>
               </button>
             ))}
           </div>
@@ -546,11 +589,30 @@ export const PlaceExplorerSection: React.FC<PlaceExplorerSectionProps> = ({
 
       {/* Places States: Loading / Error / Empty / Grid */}
       {isLoadingPlaces ? (
-        <div className="bg-white border border-slate-200/80 rounded-2xl p-12 flex flex-col items-center justify-center text-center">
-          <Loader2 className="w-6 h-6 text-indigo-600 animate-spin" />
-          <p className="mt-3 text-sm font-medium text-slate-800">
-            Finding real places around {areaName}...
-          </p>
+        <div className="space-y-4">
+          <div className="flex items-center gap-2 text-xs font-medium text-slate-500">
+            <Loader2 className="w-3.5 h-3.5 text-indigo-600 animate-spin" />
+            <span>Finding top-rated spots around {areaName}...</span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+            {[0, 1, 2].map((skeletonIdx) => (
+              <div
+                key={skeletonIdx}
+                className="bg-white rounded-2xl border border-slate-200/80 overflow-hidden animate-pulse"
+              >
+                <div className="aspect-[4/3] w-full bg-slate-100" />
+                <div className="p-5 space-y-3">
+                  <div className="h-5 w-3/4 bg-slate-100 rounded-md" />
+                  <div className="h-3.5 w-1/2 bg-slate-100 rounded-md" />
+                  <div className="h-3.5 w-5/6 bg-slate-100 rounded-md" />
+                </div>
+                <div className="px-5 py-3.5 border-t border-slate-100 flex items-center justify-between">
+                  <div className="h-8 w-24 bg-slate-100 rounded-xl" />
+                  <div className="h-4 w-20 bg-slate-100 rounded-md" />
+                </div>
+              </div>
+            ))}
+          </div>
         </div>
       ) : placesError ? (
         <div className="bg-white border border-rose-200 rounded-2xl p-8 text-center">
@@ -564,7 +626,12 @@ export const PlaceExplorerSection: React.FC<PlaceExplorerSectionProps> = ({
           </button>
         </div>
       ) : filteredPlaces.length === 0 ? (
-        <div className="bg-white border border-slate-200/80 rounded-2xl p-10 text-center">
+        <motion.div
+          initial={{ opacity: 0, y: 8 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+          className="bg-white border border-slate-200/80 rounded-2xl p-10 text-center"
+        >
           <p className="font-display text-lg font-semibold text-slate-900">
             No spots match those exact filters
           </p>
@@ -583,7 +650,7 @@ export const PlaceExplorerSection: React.FC<PlaceExplorerSectionProps> = ({
           >
             Reset filters
           </button>
-        </div>
+        </motion.div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
           {filteredPlaces.map((place, idx) => {
@@ -593,10 +660,17 @@ export const PlaceExplorerSection: React.FC<PlaceExplorerSectionProps> = ({
 
             return (
               <React.Fragment key={place.id}>
-                <article
-                  className={`bg-white rounded-2xl border overflow-hidden flex flex-col justify-between transition-all ${
+                <motion.article
+                  initial={{ opacity: 0, y: 12 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{
+                    duration: 0.3,
+                    delay: Math.min(idx * 0.04, 0.24),
+                    ease: [0.16, 1, 0.3, 1],
+                  }}
+                  className={`group bg-white rounded-2xl border overflow-hidden flex flex-col justify-between transition-[border-color,box-shadow,transform] duration-200 hover:-translate-y-0.5 hover:shadow-md ${
                     isSelected
-                      ? 'border-indigo-600 ring-2 ring-indigo-600/15'
+                      ? 'border-indigo-600 ring-2 ring-indigo-600/15 shadow-sm'
                       : 'border-slate-200/80 hover:border-slate-300'
                   }`}
                 >
@@ -607,8 +681,9 @@ export const PlaceExplorerSection: React.FC<PlaceExplorerSectionProps> = ({
                       <div className="absolute top-3 left-3 w-7 h-7 rounded-full bg-slate-900/85 text-white font-mono text-xs font-semibold tabular-nums flex items-center justify-center">
                         {idx + 1}
                       </div>
-                      <button
+                      <motion.button
                         type="button"
+                        whileTap={{ scale: 0.86 }}
                         onClick={() => onToggleFavorite(place)}
                         aria-label={isFav ? `Remove ${place.name} from favorites` : `Save ${place.name} to favorites`}
                         className={`absolute top-3 right-3 w-9 h-9 rounded-full flex items-center justify-center transition-colors ${
@@ -618,7 +693,7 @@ export const PlaceExplorerSection: React.FC<PlaceExplorerSectionProps> = ({
                         }`}
                       >
                         <Heart className={`w-4 h-4 ${isFav ? 'fill-current' : ''}`} />
-                      </button>
+                      </motion.button>
                     </div>
 
                     {/* Card Body (Zero-Pill Metadata) */}
@@ -637,7 +712,7 @@ export const PlaceExplorerSection: React.FC<PlaceExplorerSectionProps> = ({
                               <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
                               {place.rating.toFixed(1)}
                               {place.userRatingCount !== null && (
-                                <span className="text-slate-400 font-normal ml-0.5">
+                                <span className="text-slate-500 font-normal ml-0.5">
                                   ({place.userRatingCount.toLocaleString()})
                                 </span>
                               )}
@@ -695,13 +770,21 @@ export const PlaceExplorerSection: React.FC<PlaceExplorerSectionProps> = ({
                               <ChevronDown className="w-3.5 h-3.5" />
                             )}
                           </button>
-                          {hoursExpanded && (
-                            <ul className="mt-2 space-y-1 text-[11px] text-slate-500 bg-slate-50 rounded-xl p-3 font-mono tabular-nums">
-                              {place.weekdayDescriptions.map((line) => (
-                                <li key={line}>{line}</li>
-                              ))}
-                            </ul>
-                          )}
+                          <AnimatePresence initial={false}>
+                            {hoursExpanded && (
+                              <motion.ul
+                                initial={{ opacity: 0, height: 0 }}
+                                animate={{ opacity: 1, height: 'auto' }}
+                                exit={{ opacity: 0, height: 0 }}
+                                transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+                                className="mt-2 space-y-1 text-[11px] text-slate-500 bg-slate-50 rounded-xl p-3 font-mono tabular-nums overflow-hidden"
+                              >
+                                {place.weekdayDescriptions.map((line) => (
+                                  <li key={line}>{line}</li>
+                                ))}
+                              </motion.ul>
+                            )}
+                          </AnimatePresence>
                         </div>
                       )}
                     </div>
@@ -709,8 +792,9 @@ export const PlaceExplorerSection: React.FC<PlaceExplorerSectionProps> = ({
 
                   {/* Card Action Footer */}
                   <div className="px-5 py-3.5 border-t border-slate-100 flex items-center justify-between gap-2">
-                    <button
+                    <motion.button
                       type="button"
+                      whileTap={{ scale: 0.96 }}
                       onClick={() => {
                         onSelectPlace(place);
                         window.setTimeout(() => {
@@ -728,19 +812,21 @@ export const PlaceExplorerSection: React.FC<PlaceExplorerSectionProps> = ({
                     >
                       {isSelected && <Check className="w-3.5 h-3.5" />}
                       {isSelected ? 'Selected' : 'Meet here'}
-                    </button>
+                    </motion.button>
 
                     <div className="flex items-center gap-3 text-xs font-medium">
-                      <a
-                        href={place.directionsUri}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 text-slate-600 hover:text-indigo-600 transition-colors whitespace-nowrap"
-                      >
-                        Directions
-                        <ExternalLink className="w-3.5 h-3.5" />
-                      </a>
-                      {place.websiteUri && (
+                      {isSafeHttpUrl(place.directionsUri) && (
+                        <a
+                          href={place.directionsUri}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-slate-600 hover:text-indigo-600 transition-colors whitespace-nowrap"
+                        >
+                          Directions
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+                      )}
+                      {isSafeHttpUrl(place.websiteUri) && (
                         <a
                           href={place.websiteUri}
                           target="_blank"
@@ -753,7 +839,7 @@ export const PlaceExplorerSection: React.FC<PlaceExplorerSectionProps> = ({
                       )}
                     </div>
                   </div>
-                </article>
+                </motion.article>
 
                 {/* Non-intrusive category-targeted sponsored placement after top 3 organic places */}
                 {idx === 2 && (

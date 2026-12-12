@@ -47,6 +47,9 @@ export function useAutocompleteSuggestions(
     const requestKey = `${trimmed}::${retryCount}`;
     if (lastFetchedKeyRef.current === requestKey) return;
 
+    // Clear stale suggestions from any prior query while the debounce timer is pending
+    setSuggestions((prev) => (prev.length > 0 ? [] : prev));
+
     let cancelled = false;
     let completed = false;
 
