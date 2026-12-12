@@ -1,0 +1,363 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useMapsLibrary } from '@vis.gl/react-google-maps';
+import {
+  CheckCircle2,
+  Crosshair,
+  Loader2,
+  MapPin,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { useAutocompleteSuggestions } from '../hooks/useAutocompleteSuggestions';
+import { geocodeLocation } from '../services/mapsApi';
+import type { ParticipantInput, TravelMode } from '../types';
+import { TRAVEL_MODE_LABELS } from '../types';
+
+interface LocationAutocompleteInputProps {
+  participant: ParticipantInput;
+  index: number;
+  canRemove: boolean;
+  defaultTravelMode: TravelMode;
+  onUpdate: (id: string, patch: Partial<ParticipantInput>) => void;
+  onRemove: (id: string) => void;
+}
+
+export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps> = ({
+  participant,
+  index,
+  canRemove,
+  defaultTravelMode,
+  onUpdate,
+  onRemove,
+}) => {
+  const placesLib = useMapsLibrary('places');
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  const [isFocused, setIsFocused] = useState(false);
+  const [isLocating, setIsLocating] = useState(false);
+  const [isResolving, setIsResolving] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
+
+  const shouldFetch = isFocused && !participant.location && participant.query.trim().length >= 2;
+  const { suggestions, isLoading, error, retry, resetSession } = useAutocompleteSuggestions(
+    participant.query,
+    shouldFetch
+  );
+
+  // Close dropdown on outside click
+  useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setIsFocused(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  const handleSelectSuggestion = useCallback(
+    async (suggestion: google.maps.places.AutocompleteSuggestion) => {
+      if (!placesLib || !suggestion.placePrediction) return;
+      const pred = suggestion.placePrediction;
+      const place = pred.toPlace();
+      setIsResolving(true);
+      setLocalError(null);
+      setIsFocused(false);
+
+      try {
+        await place.fetchFields({
+          fields: ['displayName', 'formattedAddress', 'location'],
+        });
+
+        const loc = place.location;
+        if (!loc) {
+          throw new Error('Could not read coordinates for this location.');
+        }
+
+        const lat = typeof loc.lat === 'function' ? loc.lat() : Number(loc.lat);
+        const lng = typeof loc.lng === 'function' ? loc.lng() : Number(loc.lng);
+        const label =
+          place.formattedAddress || place.displayName || pred.text?.text || participant.query;
+
+        onUpdate(participant.id, {
+          query: pred.mainText?.text || place.displayName || label,
+          formattedAddress: label,
+          location: { lat, lng },
+          placeId: pred.placeId || place.id,
+        });
+        resetSession();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to resolve selected place.';
+        if (msg.includes('RESOURCE_EXHAUSTED') || msg.includes('OVER_QUERY_LIMIT')) {
+          window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+        }
+        setLocalError('Could not load coordinates. Please try selecting again.');
+      } finally {
+        setIsResolving(false);
+      }
+    },
+    [placesLib, participant.id, participant.query, onUpdate, resetSession]
+  );
+
+  const handleManualGeocode = useCallback(async () => {
+    const trimmed = participant.query.trim();
+    if (!trimmed || participant.location) return;
+    setIsResolving(true);
+    setLocalError(null);
+    setIsFocused(false);
+    try {
+      const geo = await geocodeLocation({ address: trimmed });
+      onUpdate(participant.id, {
+        query: geo.shortName || trimmed,
+        formattedAddress: geo.formattedAddress,
+        location: { lat: geo.lat, lng: geo.lng },
+        placeId: geo.placeId,
+      });
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : 'Location not found.');
+    } finally {
+      setIsResolving(false);
+    }
+  }, [participant.id, participant.query, participant.location, onUpdate]);
+
+  const handleUseCurrentLocation = useCallback(() => {
+    if (!navigator.geolocation) {
+      setLocalError('Geolocation is not supported in this browser.');
+      return;
+    }
+    setIsLocating(true);
+    setLocalError(null);
+    setIsFocused(false);
+
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        const { latitude, longitude } = pos.coords;
+        try {
+          const geo = await geocodeLocation({ lat: latitude, lng: longitude });
+          onUpdate(participant.id, {
+            query: geo.shortName || 'Current location',
+            formattedAddress: geo.formattedAddress,
+            location: { lat: latitude, lng: longitude },
+            placeId: geo.placeId,
+          });
+        } catch {
+          onUpdate(participant.id, {
+            query: 'Current location',
+            formattedAddress: `${latitude.toFixed(4)}, ${longitude.toFixed(4)}`,
+            location: { lat: latitude, lng: longitude },
+          });
+        } finally {
+          setIsLocating(false);
+        }
+      },
+      (geoErr) => {
+        setIsLocating(false);
+        if (geoErr.code === geoErr.PERMISSION_DENIED) {
+          setLocalError('Location permission denied. Type a neighborhood or address instead.');
+        } else {
+          setLocalError('Unable to detect your GPS location right now.');
+        }
+      },
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
+  }, [participant.id, onUpdate]);
+
+  const placeholder =
+    index === 0
+      ? 'Your starting area, landmark, or address'
+      : index === 1
+        ? "Friend's starting area, landmark, or address"
+        : `Person ${index + 1}'s starting location`;
+
+  const modeValue = participant.travelMode || defaultTravelMode;
+
+  return (
+    <div ref={containerRef} className="relative">
+      <div className="flex items-center justify-between gap-2 mb-1.5">
+        <div className="flex items-center gap-2 min-w-0">
+          <span
+            className="w-6 h-6 rounded-full text-[11px] font-semibold text-white flex items-center justify-center shrink-0 tabular-nums"
+            style={{ backgroundColor: participant.color }}
+            aria-hidden="true"
+          >
+            {index + 1}
+          </span>
+          <input
+            type="text"
+            value={participant.name}
+            onChange={(e) => onUpdate(participant.id, { name: e.target.value.slice(0, 32) })}
+            aria-label={`Name for participant ${index + 1}`}
+            className="text-xs font-semibold text-slate-700 bg-transparent border-0 p-0 focus:outline-none focus:ring-0 w-36 truncate hover:text-indigo-600"
+          />
+          {participant.location && (
+            <span className="text-xs text-emerald-700 flex items-center gap-1 shrink-0">
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              Pinned
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <select
+            value={modeValue}
+            onChange={(e) =>
+              onUpdate(participant.id, { travelMode: e.target.value as TravelMode })
+            }
+            aria-label={`Travel mode for ${participant.name}`}
+            className="text-xs text-slate-600 bg-slate-100/80 hover:bg-slate-100 rounded-lg px-2 py-1 border border-transparent focus:border-indigo-300 cursor-pointer"
+          >
+            {(Object.keys(TRAVEL_MODE_LABELS) as TravelMode[]).map((mode) => (
+              <option key={mode} value={mode}>
+                {TRAVEL_MODE_LABELS[mode]}
+              </option>
+            ))}
+          </select>
+
+          {canRemove && (
+            <button
+              type="button"
+              onClick={() => onRemove(participant.id)}
+              className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg transition-colors"
+              aria-label={`Remove ${participant.name}`}
+              title="Remove friend"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="relative flex items-center">
+        <MapPin className="w-4 h-4 text-slate-400 absolute left-3.5 pointer-events-none" />
+        <input
+          type="text"
+          value={participant.query}
+          onFocus={() => setIsFocused(true)}
+          onChange={(e) => {
+            setLocalError(null);
+            onUpdate(participant.id, {
+              query: e.target.value,
+              location: null,
+              formattedAddress: '',
+              placeId: undefined,
+            });
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              if (suggestions.length > 0) {
+                void handleSelectSuggestion(suggestions[0]);
+              } else {
+                void handleManualGeocode();
+              }
+            }
+          }}
+          placeholder={placeholder}
+          className={`w-full pl-10 pr-24 py-3 text-sm bg-slate-50/70 hover:bg-white focus:bg-white rounded-xl border transition-colors text-slate-900 placeholder:text-slate-400 ${
+            localError
+              ? 'border-rose-300 focus:border-rose-500'
+              : participant.location
+                ? 'border-indigo-200 bg-white'
+                : 'border-slate-200 focus:border-indigo-500'
+          }`}
+        />
+
+        <div className="absolute right-2 flex items-center gap-1">
+          {(isLoading || isResolving || isLocating) && (
+            <Loader2 className="w-4 h-4 text-indigo-500 animate-spin mr-1" />
+          )}
+
+          {participant.query && !isLocating && (
+            <button
+              type="button"
+              onClick={() => {
+                setLocalError(null);
+                resetSession();
+                onUpdate(participant.id, {
+                  query: '',
+                  formattedAddress: '',
+                  location: null,
+                  placeId: undefined,
+                });
+              }}
+              className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg transition-colors"
+              aria-label="Clear location"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={handleUseCurrentLocation}
+            disabled={isLocating}
+            className="p-1.5 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors"
+            title="Use current location"
+            aria-label={`Use current location for ${participant.name}`}
+          >
+            <Crosshair className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+
+      {participant.formattedAddress && participant.formattedAddress !== participant.query && (
+        <p className="mt-1 text-xs text-slate-500 truncate pl-1">
+          {participant.formattedAddress}
+        </p>
+      )}
+
+      {localError && (
+        <p className="mt-1 text-xs text-rose-600 pl-1" role="alert">
+          {localError}
+        </p>
+      )}
+
+      {/* Autocomplete Suggestions Dropdown */}
+      {isFocused && (suggestions.length > 0 || error) && (
+        <div className="absolute z-30 left-0 right-0 mt-1.5 bg-white border border-slate-200 rounded-xl shadow-lg overflow-hidden">
+          {error ? (
+            <div className="p-3 text-xs text-slate-600 flex items-center justify-between gap-2">
+              <span>Suggestions temporarily unavailable.</span>
+              <button
+                type="button"
+                onClick={retry}
+                className="text-indigo-600 font-medium hover:underline whitespace-nowrap shrink-0"
+              >
+                Retry
+              </button>
+            </div>
+          ) : (
+            <ul className="divide-y divide-slate-100 max-h-60 overflow-y-auto" role="listbox">
+              {suggestions.map((suggestion) => {
+                const pred = suggestion.placePrediction;
+                if (!pred) return null;
+                return (
+                  <li key={pred.placeId || pred.text.text}>
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => void handleSelectSuggestion(suggestion)}
+                      className="w-full text-left px-3.5 py-2.5 hover:bg-indigo-50/70 transition-colors flex items-start gap-2.5"
+                    >
+                      <MapPin className="w-4 h-4 text-indigo-500 shrink-0 mt-0.5" />
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium text-slate-900 truncate">
+                          {pred.mainText?.text || pred.text.text}
+                        </div>
+                        {pred.secondaryText?.text && (
+                          <div className="text-xs text-slate-500 truncate">
+                            {pred.secondaryText.text}
+                          </div>
+                        )}
+                      </div>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};

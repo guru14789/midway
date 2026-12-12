@@ -1,0 +1,166 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1: Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Hardened Global Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function incoming() {
+      return request.resource.data;
+    }
+    function existing() {
+      return resource.data;
+    }
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    // Validation Blueprint: FavoritePlace
+    function isValidFavoritePlace(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'placeId',
+          'name',
+          'address',
+          'category',
+          'lat',
+          'lng',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'placeId',
+          'name',
+          'address',
+          'category',
+          'lat',
+          'lng',
+          'googleMapsUri',
+          'createdAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.placeId is string
+        && data.placeId.size() >= 1
+        && data.placeId.size() <= 256
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 160
+        && data.address is string
+        && data.address.size() >= 1
+        && data.address.size() <= 300
+        && data.category is string
+        && data.category in ['food', 'entertainment', 'hangout', 'activities', 'other']
+        && data.lat is number
+        && data.lat >= -90
+        && data.lat <= 90
+        && data.lng is number
+        && data.lng >= -180
+        && data.lng <= 180
+        && (!('googleMapsUri' in data) || (data.googleMapsUri is string && data.googleMapsUri.size() <= 500))
+        && data.createdAt is timestamp;
+    }
+
+    // Validation Blueprint: MeetupPlan (Zero PII; bounded participants array)
+    function isValidMeetupPlan(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'title',
+          'travelMode',
+          'participants',
+          'areaName',
+          'midpointLat',
+          'midpointLng',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'title',
+          'travelMode',
+          'participants',
+          'areaName',
+          'midpointLat',
+          'midpointLng',
+          'selectedPlaceId',
+          'selectedPlaceName',
+          'selectedPlaceAddress',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 120
+        && data.travelMode is string
+        && data.travelMode in ['DRIVE', 'TRANSIT', 'WALK', 'BICYCLE', 'TWO_WHEELER']
+        && data.participants is list
+        && data.participants.size() >= 2
+        && data.participants.size() <= 6
+        && data.participants[0] is map
+        && data.areaName is string
+        && data.areaName.size() >= 1
+        && data.areaName.size() <= 160
+        && data.midpointLat is number
+        && data.midpointLat >= -90
+        && data.midpointLat <= 90
+        && data.midpointLng is number
+        && data.midpointLng >= -180
+        && data.midpointLng <= 180
+        && (!('selectedPlaceId' in data) || (data.selectedPlaceId is string && data.selectedPlaceId.size() <= 256))
+        && (!('selectedPlaceName' in data) || (data.selectedPlaceName is string && data.selectedPlaceName.size() <= 160))
+        && (!('selectedPlaceAddress' in data) || (data.selectedPlaceAddress is string && data.selectedPlaceAddress.size() <= 300))
+        && data.createdAt is timestamp
+        && (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    // Private per-user saved favorite meetup venues
+    match /favorites/{favoriteId} {
+      allow get: if isSignedIn() && isValidId(favoriteId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(favoriteId)
+        && isValidFavoritePlace(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(favoriteId) && existing().ownerId == request.auth.uid;
+    }
+
+    // Shareable meetup plans (unguessable ID readable via get, list strictly owner-scoped)
+    match /meetups/{meetupId} {
+      allow get: if isValidId(meetupId);
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(meetupId)
+        && isValidMeetupPlan(incoming())
+        && !('updatedAt' in incoming())
+        && incoming().createdAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(meetupId)
+        && isValidMeetupPlan(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title',
+          'selectedPlaceId',
+          'selectedPlaceName',
+          'selectedPlaceAddress',
+          'updatedAt'
+        ]);
+      allow delete: if isVerifiedUser() && isValidId(meetupId) && existing().ownerId == request.auth.uid;
+    }
+  }
+}

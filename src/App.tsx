@@ -1,0 +1,964 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { APIProvider } from '@vis.gl/react-google-maps';
+import { onAuthStateChanged, type User } from 'firebase/auth';
+import { motion } from 'motion/react';
+import {
+  ArrowRight,
+  Car,
+  Bike,
+  Footprints,
+  Heart,
+  Loader2,
+  Plus,
+  RefreshCw,
+  TrainFront,
+  User as UserIcon,
+} from 'lucide-react';
+import { LocationAutocompleteInput } from './components/LocationAutocompleteInput';
+import { InteractiveMidwayMap } from './components/InteractiveMidwayMap';
+import { TravelComparisonSection } from './components/TravelComparisonSection';
+import { PlaceExplorerSection } from './components/PlaceExplorerSection';
+import { MeetupShareCard, SavedFavoritesDrawer } from './components/ShareAndFavoritesBar';
+import {
+  auth,
+  createSharedMeetupPlan,
+  fetchUserFavorites,
+  getSharedMeetupPlan,
+  removeFavoritePlace,
+  saveFavoritePlace,
+  signInWithGoogle,
+  signOutUser,
+} from './firebase';
+import {
+  calculateSmartMidpoint,
+  decodeGuestSharePayload,
+  encodeGuestSharePayload,
+  fetchParticipantRoutes,
+  fetchPlacesAroundMidpoint,
+  geocodeLocation,
+} from './services/mapsApi';
+import type {
+  CandidateArea,
+  ComputedParticipantRoute,
+  FavoritePlaceRecord,
+  LatLng,
+  ParticipantInput,
+  PlaceCategory,
+  PlaceRecommendation,
+  SharedMeetupPayload,
+  TravelMode,
+} from './types';
+import { PARTICIPANT_COLORS } from './types';
+
+const MAPS_API_KEY = import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '';
+const LOCAL_FAVORITES_KEY = 'midway_local_favorites_v1';
+const HERO_IMAGE_PATH = '/src/assets/images/hero_meetup_courtyard_1797081032845.jpg';
+
+const PRIMARY_TRAVEL_MODES: Array<{
+  id: TravelMode;
+  label: string;
+  Icon: React.FC<{ className?: string }>;
+}> = [
+  { id: 'DRIVE', label: 'Car', Icon: Car },
+  { id: 'TRANSIT', label: 'Public Transport', Icon: TrainFront },
+  { id: 'WALK', label: 'Walking', Icon: Footprints },
+  { id: 'TWO_WHEELER', label: 'Bike', Icon: Bike },
+];
+
+function createDefaultParticipants(): ParticipantInput[] {
+  return [
+    {
+      id: 'p-1',
+      name: 'Person 1 (You)',
+      query: '',
+      formattedAddress: '',
+      location: null,
+      color: PARTICIPANT_COLORS[0],
+    },
+    {
+      id: 'p-2',
+      name: 'Person 2 (Friend)',
+      query: '',
+      formattedAddress: '',
+      location: null,
+      color: PARTICIPANT_COLORS[1],
+    },
+  ];
+}
+
+function loadLocalFavorites(): FavoritePlaceRecord[] {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_FAVORITES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveLocalFavorites(items: FavoritePlaceRecord[]) {
+  try {
+    window.localStorage.setItem(LOCAL_FAVORITES_KEY, JSON.stringify(items.slice(0, 50)));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export default function App() {
+  // Demo Key Quota Defense State
+  const [quotaExceeded, setQuotaExceeded] = useState(false);
+
+  // Firebase Auth & Favorites State
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [favorites, setFavorites] = useState<FavoritePlaceRecord[]>(() => loadLocalFavorites());
+  const [isLoadingFavorites, setIsLoadingFavorites] = useState(false);
+  const [favoritesOpen, setFavoritesOpen] = useState(false);
+
+  // Planner State
+  const [participants, setParticipants] = useState<ParticipantInput[]>(createDefaultParticipants);
+  const [defaultTravelMode, setDefaultTravelMode] = useState<TravelMode>('DRIVE');
+  const [isCalculating, setIsCalculating] = useState(false);
+  const [plannerError, setPlannerError] = useState<string | null>(null);
+  const [heroImgFailed, setHeroImgFailed] = useState(false);
+
+  // Results State
+  const [geographicMidpoint, setGeographicMidpoint] = useState<LatLng | null>(null);
+  const [candidates, setCandidates] = useState<CandidateArea[]>([]);
+  const [activeAreaId, setActiveAreaId] = useState<string | null>(null);
+  const [places, setPlaces] = useState<PlaceRecommendation[]>([]);
+  const [activeCategory, setActiveCategory] = useState<PlaceCategory>('all');
+  const [maxDistanceMeters, setMaxDistanceMeters] = useState<number>(5000);
+  const [isLoadingPlaces, setIsLoadingPlaces] = useState(false);
+  const [placesError, setPlacesError] = useState<string | null>(null);
+  const [selectedPlace, setSelectedPlace] = useState<PlaceRecommendation | null>(null);
+  const [routes, setRoutes] = useState<ComputedParticipantRoute[]>([]);
+  const [isLoadingRoutes, setIsLoadingRoutes] = useState(false);
+  const [needsRecalc, setNeedsRecalc] = useState(false);
+
+  // Share State
+  const [cloudShareUrl, setCloudShareUrl] = useState<string>('');
+  const [isGeneratingLink, setIsGeneratingLink] = useState(false);
+
+  const resultsRef = useRef<HTMLDivElement>(null);
+  const lastPlacesKeyRef = useRef<string>('');
+  const lastRoutesKeyRef = useRef<string>('');
+  const hasCalculatedOnceRef = useRef(false);
+
+  // Listen for Google Maps Platform Demo Key quota events
+  useEffect(() => {
+    const handler = () => setQuotaExceeded(true);
+    window.addEventListener('gmp-quota-exceeded', handler);
+    return () => window.removeEventListener('gmp-quota-exceeded', handler);
+  }, []);
+
+  // Firebase Auth Subscription
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (currentUser) => {
+      setUser(currentUser);
+      setAuthReady(true);
+    });
+    return unsub;
+  }, []);
+
+  // Load Firestore favorites when signed in
+  useEffect(() => {
+    if (!authReady) return;
+    if (!user) {
+      setFavorites(loadLocalFavorites());
+      return;
+    }
+    let cancelled = false;
+    setIsLoadingFavorites(true);
+    fetchUserFavorites(user.uid)
+      .then((items) => {
+        if (!cancelled) setFavorites(items);
+      })
+      .catch((err) => {
+        console.error('Could not load saved favorites:', err);
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingFavorites(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, user]);
+
+  const activeArea = useMemo(
+    () => candidates.find((c) => c.id === activeAreaId) || candidates[0] || null,
+    [candidates, activeAreaId]
+  );
+
+  const favoritePlaceIds = useMemo(
+    () => new Set(favorites.map((f) => f.placeId)),
+    [favorites]
+  );
+
+  // Compute Routes for active target (selected place OR active meeting area)
+  const loadRoutesForTarget = useCallback(
+    async (
+      currentParticipants: ParticipantInput[],
+      target: LatLng,
+      mode: TravelMode
+    ) => {
+      const pinned = currentParticipants.filter((p) => p.location !== null);
+      if (pinned.length < 2) return;
+      const key = `${pinned
+        .map((p) => `${p.id}:${p.location!.lat.toFixed(4)},${p.location!.lng.toFixed(4)}:${p.travelMode || mode}`)
+        .join('|')}=>${target.lat.toFixed(4)},${target.lng.toFixed(4)}:${mode}`;
+      if (lastRoutesKeyRef.current === key) return;
+      lastRoutesKeyRef.current = key;
+
+      setIsLoadingRoutes(true);
+      try {
+        const computed = await fetchParticipantRoutes(pinned, target, mode);
+        setRoutes(computed);
+      } catch (err) {
+        console.error('Failed to load route polylines:', err);
+      } finally {
+        setIsLoadingRoutes(false);
+      }
+    },
+    []
+  );
+
+  // Run Full Smart Midpoint Calculation
+  const runMidpointCalculation = useCallback(
+    async (
+      overrideParticipants?: ParticipantInput[],
+      overrideMode?: TravelMode,
+      scrollToResults = true
+    ) => {
+      const sourceParticipants = overrideParticipants || participants;
+      const modeToUse = overrideMode || defaultTravelMode;
+      setPlannerError(null);
+      setIsCalculating(true);
+      setNeedsRecalc(false);
+      setCloudShareUrl('');
+
+      try {
+        // Resolve any typed locations that haven't been geocoded via autocomplete yet
+        const resolvedParticipants = await Promise.all(
+          sourceParticipants.map(async (p) => {
+            if (p.location) return p;
+            const trimmed = p.query.trim();
+            if (!trimmed) return p;
+            const geo = await geocodeLocation({ address: trimmed });
+            return {
+              ...p,
+              query: geo.shortName || trimmed,
+              formattedAddress: geo.formattedAddress,
+              location: { lat: geo.lat, lng: geo.lng },
+              placeId: geo.placeId,
+            };
+          })
+        );
+
+        setParticipants(resolvedParticipants);
+
+        const pinned = resolvedParticipants.filter((p) => p.location !== null);
+        if (pinned.length < 2) {
+          setPlannerError('Please enter at least two valid starting locations.');
+          setIsCalculating(false);
+          return;
+        }
+
+        const result = await calculateSmartMidpoint(pinned, modeToUse);
+        hasCalculatedOnceRef.current = true;
+        setGeographicMidpoint(result.geographicMidpoint);
+        setCandidates(result.candidates);
+
+        const bestArea = result.candidates[0] || null;
+        setActiveAreaId(bestArea?.id || null);
+        setSelectedPlace(null);
+        setActiveCategory('all');
+        setPlaces(result.initialPlaces || []);
+        setPlacesError(null);
+
+        if (bestArea) {
+          lastPlacesKeyRef.current = `${bestArea.location.lat.toFixed(4)},${bestArea.location.lng.toFixed(4)}:all:${maxDistanceMeters}:${modeToUse}`;
+          void loadRoutesForTarget(resolvedParticipants, bestArea.location, modeToUse);
+        }
+
+        if (scrollToResults) {
+          window.setTimeout(() => {
+            resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }, 120);
+        }
+      } catch (err) {
+        setPlannerError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to calculate midpoint. Please verify the locations and try again.'
+        );
+      } finally {
+        setIsCalculating(false);
+      }
+    },
+    [participants, defaultTravelMode, maxDistanceMeters, loadRoutesForTarget]
+  );
+
+  // Restore Shared Meetup Plan from URL (?plan=<firestoreId> or ?share=<encoded>)
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const planId = params.get('plan');
+    const encoded = params.get('share');
+    if (!planId && !encoded) return;
+
+    const applySharedPlan = (plan: SharedMeetupPayload) => {
+      if (!plan.participants || plan.participants.length < 2) return;
+      const hydrated: ParticipantInput[] = plan.participants.map((pt, idx) => ({
+        id: `shared-${idx + 1}`,
+        name: pt.name || `Person ${idx + 1}`,
+        query: pt.label.split(',')[0] || pt.label,
+        formattedAddress: pt.label,
+        location: { lat: pt.lat, lng: pt.lng },
+        color: pt.color || PARTICIPANT_COLORS[idx % PARTICIPANT_COLORS.length],
+      }));
+      setParticipants(hydrated);
+      setDefaultTravelMode(plan.travelMode || 'DRIVE');
+      void runMidpointCalculation(hydrated, plan.travelMode || 'DRIVE', false);
+    };
+
+    if (planId) {
+      getSharedMeetupPlan(planId)
+        .then((plan) => {
+          if (plan) applySharedPlan(plan);
+        })
+        .catch((err) => console.error('Failed to load shared meetup plan:', err));
+    } else if (encoded) {
+      const decoded = decodeGuestSharePayload(encoded);
+      if (decoded) applySharedPlan(decoded);
+    }
+    // Run once on initial mount
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Load places when category, active area, or radius changes
+  const refreshPlaces = useCallback(
+    async (
+      area: CandidateArea,
+      cat: PlaceCategory,
+      radius: number,
+      mode: TravelMode,
+      force = false
+    ) => {
+      const key = `${area.location.lat.toFixed(4)},${area.location.lng.toFixed(4)}:${cat}:${radius}:${mode}`;
+      if (!force && lastPlacesKeyRef.current === key) return;
+      lastPlacesKeyRef.current = key;
+      setIsLoadingPlaces(true);
+      setPlacesError(null);
+      try {
+        const fetched = await fetchPlacesAroundMidpoint(area.location, cat, radius, mode);
+        setPlaces(fetched);
+      } catch (err) {
+        setPlacesError(
+          err instanceof Error ? err.message : 'Unable to fetch nearby recommendations.'
+        );
+      } finally {
+        setIsLoadingPlaces(false);
+      }
+    },
+    []
+  );
+
+  // Handlers
+  const handleUpdateParticipant = useCallback(
+    (id: string, patch: Partial<ParticipantInput>) => {
+      setParticipants((prev) =>
+        prev.map((p) => (p.id === id ? { ...p, ...patch } : p))
+      );
+      if (hasCalculatedOnceRef.current && ('location' in patch || 'travelMode' in patch)) {
+        setNeedsRecalc(true);
+      }
+    },
+    []
+  );
+
+  const handleAddParticipant = () => {
+    if (participants.length >= 6) return;
+    const nextIdx = participants.length;
+    setParticipants((prev) => [
+      ...prev,
+      {
+        id: `p-${Date.now()}`,
+        name: `Person ${nextIdx + 1}`,
+        query: '',
+        formattedAddress: '',
+        location: null,
+        color: PARTICIPANT_COLORS[nextIdx % PARTICIPANT_COLORS.length],
+      },
+    ]);
+  };
+
+  const handleRemoveParticipant = (id: string) => {
+    if (participants.length <= 2) return;
+    setParticipants((prev) => prev.filter((p) => p.id !== id));
+    if (hasCalculatedOnceRef.current) {
+      setNeedsRecalc(true);
+    }
+  };
+
+  const handleGlobalTravelModeChange = (mode: TravelMode) => {
+    setDefaultTravelMode(mode);
+    // Clear individual overrides when user switches the primary travel mode bar
+    const synced = participants.map((p) => ({ ...p, travelMode: undefined }));
+    setParticipants(synced);
+    if (hasCalculatedOnceRef.current && synced.filter((p) => p.location).length >= 2) {
+      void runMidpointCalculation(synced, mode, false);
+    }
+  };
+
+  const handleSelectArea = (area: CandidateArea) => {
+    setActiveAreaId(area.id);
+    setSelectedPlace(null);
+    setCloudShareUrl('');
+    void loadRoutesForTarget(participants, area.location, defaultTravelMode);
+    void refreshPlaces(area, activeCategory, maxDistanceMeters, defaultTravelMode);
+  };
+
+  const handleSelectPlace = (place: PlaceRecommendation) => {
+    setSelectedPlace(place);
+    setCloudShareUrl('');
+    void loadRoutesForTarget(participants, place.location, defaultTravelMode);
+  };
+
+  const handleCategoryChange = (cat: PlaceCategory) => {
+    setActiveCategory(cat);
+    if (activeArea) {
+      void refreshPlaces(activeArea, cat, maxDistanceMeters, defaultTravelMode);
+    }
+  };
+
+  const handleMaxDistanceChange = (meters: number) => {
+    setMaxDistanceMeters(meters);
+    if (activeArea && meters > 5000) {
+      void refreshPlaces(activeArea, activeCategory, meters, defaultTravelMode);
+    }
+  };
+
+  const handleToggleFavorite = async (place: PlaceRecommendation) => {
+    const existing = favorites.find((f) => f.placeId === place.id);
+    if (existing) {
+      const next = favorites.filter((f) => f.placeId !== place.id);
+      setFavorites(next);
+      if (user) {
+        try {
+          await removeFavoritePlace(existing.id);
+        } catch (err) {
+          console.error('Failed to remove favorite from Firestore:', err);
+        }
+      } else {
+        saveLocalFavorites(next);
+      }
+      return;
+    }
+
+    if (user) {
+      try {
+        const saved = await saveFavoritePlace(user.uid, place);
+        setFavorites((prev) => [saved, ...prev]);
+      } catch (err) {
+        console.error('Failed to save favorite to Firestore:', err);
+      }
+    } else {
+      const localItem: FavoritePlaceRecord = {
+        id: `local_${place.id}`,
+        ownerId: 'local',
+        placeId: place.id,
+        name: place.name,
+        address: place.shortAddress || place.address,
+        category: place.category,
+        lat: place.location.lat,
+        lng: place.location.lng,
+        googleMapsUri: place.googleMapsUri,
+      };
+      const next = [localItem, ...favorites];
+      setFavorites(next);
+      saveLocalFavorites(next);
+    }
+  };
+
+  const handleRemoveFavoriteRecord = async (fav: FavoritePlaceRecord) => {
+    const next = favorites.filter((f) => f.id !== fav.id);
+    setFavorites(next);
+    if (user && fav.ownerId === user.uid) {
+      try {
+        await removeFavoritePlace(fav.id);
+      } catch (err) {
+        console.error('Failed to delete favorite:', err);
+      }
+    } else {
+      saveLocalFavorites(next);
+    }
+  };
+
+  const buildCurrentSharePayload = (): SharedMeetupPayload | null => {
+    if (!activeArea) return null;
+    const pinned = participants.filter((p) => p.location !== null);
+    if (pinned.length < 2) return null;
+    return {
+      title: selectedPlace
+        ? `Meet at ${selectedPlace.name}`
+        : `Meet around ${activeArea.name}`,
+      travelMode: defaultTravelMode,
+      participants: pinned.map((p) => ({
+        name: p.name,
+        label: p.formattedAddress || p.query,
+        lat: p.location!.lat,
+        lng: p.location!.lng,
+        color: p.color,
+      })),
+      areaName: activeArea.name,
+      midpointLat: activeArea.location.lat,
+      midpointLng: activeArea.location.lng,
+      selectedPlaceId: selectedPlace?.id,
+      selectedPlaceName: selectedPlace?.name,
+      selectedPlaceAddress: selectedPlace?.shortAddress || selectedPlace?.address,
+    };
+  };
+
+  const computedGuestShareLink = useMemo(() => {
+    const payload = buildCurrentSharePayload();
+    if (!payload) return window.location.origin;
+    const encoded = encodeGuestSharePayload(payload);
+    return `${window.location.origin}${window.location.pathname}?share=${encoded}`;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeArea, selectedPlace, participants, defaultTravelMode]);
+
+  const handleGenerateShareLink = async (): Promise<string> => {
+    if (cloudShareUrl) return cloudShareUrl;
+    const payload = buildCurrentSharePayload();
+    if (!payload) return window.location.href;
+
+    if (user && user.emailVerified) {
+      setIsGeneratingLink(true);
+      try {
+        const meetupId = await createSharedMeetupPlan(user.uid, payload);
+        const url = `${window.location.origin}${window.location.pathname}?plan=${meetupId}`;
+        setCloudShareUrl(url);
+        return url;
+      } catch (err) {
+        console.error('Falling back to URL-encoded share link:', err);
+        return computedGuestShareLink;
+      } finally {
+        setIsGeneratingLink(false);
+      }
+    }
+
+    return computedGuestShareLink;
+  };
+
+  const handleSignIn = async () => {
+    try {
+      await signInWithGoogle();
+    } catch (err) {
+      console.error('Google sign-in failed:', err);
+    }
+  };
+
+  const handleSignOut = async () => {
+    try {
+      await signOutUser();
+    } catch (err) {
+      console.error('Sign-out failed:', err);
+    }
+  };
+
+  const activeShareLink = cloudShareUrl || computedGuestShareLink;
+  const hasResults = candidates.length > 0 && activeArea !== null;
+
+  return (
+    <APIProvider apiKey={MAPS_API_KEY} libraries={['places', 'marker', 'geometry', 'core']}>
+      <div className="min-h-screen midway-canvas text-slate-900 flex flex-col">
+        {/* Tier-1 & Tier-2 Google Maps Platform Demo Key Quota Banner */}
+        {quotaExceeded && (
+          <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
+            <span>
+              Google Maps Platform quota reached. If you are the app owner, visit{' '}
+              <a
+                href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline font-semibold text-amber-950 hover:text-amber-800"
+              >
+                maps developer site
+              </a>{' '}
+              for instructions to update your account.
+            </span>
+          </div>
+        )}
+
+        {/* Strict 3-Zone Top Bar Contract */}
+        <header className="sticky top-0 z-30 bg-[#f7f8fc]/90 backdrop-blur-md border-b border-slate-200/70">
+          <div className="max-w-7xl mx-auto px-5 sm:px-8 h-16 flex items-center justify-between gap-8">
+            {/* Zone 1: Single text element wordmark */}
+            <a
+              href="#planner"
+              className="font-display text-xl font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
+            >
+              Midway
+            </a>
+
+            {/* Zone 2: Clean single-line navigation links */}
+            <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-slate-600">
+              <a
+                href="#planner"
+                className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
+              >
+                Planner
+              </a>
+              <a
+                href="#map"
+                className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
+              >
+                Map
+              </a>
+              <a
+                href="#compare"
+                className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
+              >
+                Compare
+              </a>
+              <a
+                href="#places"
+                className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
+              >
+                Explore
+              </a>
+              <button
+                type="button"
+                onClick={() => setFavoritesOpen(true)}
+                className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5"
+              >
+                Saved
+                {favorites.length > 0 && (
+                  <span className="font-mono text-xs tabular-nums text-indigo-600">
+                    ({favorites.length})
+                  </span>
+                )}
+              </button>
+            </nav>
+
+            {/* Zone 3: 1 Primary Action */}
+            <div className="shrink-0">
+              {user ? (
+                <button
+                  type="button"
+                  onClick={() => setFavoritesOpen(true)}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white border border-slate-200 text-xs font-semibold text-slate-800 hover:border-slate-300 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <UserIcon className="w-3.5 h-3.5 text-indigo-600" />
+                  <span className="max-w-[110px] truncate">
+                    {user.displayName?.split(' ')[0] || 'Account'}
+                  </span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void handleSignIn()}
+                  className="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-indigo-600 transition-colors whitespace-nowrap shrink-0"
+                >
+                  Sign in
+                </button>
+              )}
+            </div>
+          </div>
+        </header>
+
+        {/* Main Content */}
+        <main className="flex-1 max-w-7xl w-full mx-auto px-5 sm:px-8 py-10 sm:py-14 space-y-16">
+          {/* Hero & Multi-Friend Location Planner */}
+          <section id="planner" className="scroll-mt-24">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-stretch">
+              {/* Left Column: Headline + Interactive Location Form */}
+              <div className="lg:col-span-7 flex flex-col justify-between">
+                <div>
+                  <h1
+                    className="font-display font-bold tracking-tight text-slate-950 leading-[1.08]"
+                    style={{
+                      fontSize: 'clamp(2.25rem, 4vw, 3.6rem)',
+                      textWrap: 'balance',
+                    }}
+                  >
+                    Your plans. Our midpoint. One perfect meetup.
+                  </h1>
+                  <p className="mt-4 text-base sm:text-lg text-slate-600 max-w-xl leading-relaxed">
+                    Enter your locations. We&apos;ll find the perfect place for everyone to meet.
+                  </p>
+                </div>
+
+                {/* Planner Form Card */}
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void runMidpointCalculation();
+                  }}
+                  className="mt-8 bg-white border border-slate-200/80 rounded-2xl p-6 sm:p-7 space-y-5"
+                >
+                  <div className="space-y-4">
+                    {participants.map((p, idx) => (
+                      <LocationAutocompleteInput
+                        key={p.id}
+                        participant={p}
+                        index={idx}
+                        canRemove={participants.length > 2}
+                        defaultTravelMode={defaultTravelMode}
+                        onUpdate={handleUpdateParticipant}
+                        onRemove={handleRemoveParticipant}
+                      />
+                    ))}
+                  </div>
+
+                  {/* Add Friend + Global Travel Preference */}
+                  <div className="pt-2 flex flex-wrap items-center justify-between gap-3">
+                    <button
+                      type="button"
+                      onClick={handleAddParticipant}
+                      disabled={participants.length >= 6}
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-600 hover:text-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
+                    >
+                      <Plus className="w-4 h-4" />
+                      Add another location
+                      {participants.length >= 6 && ' (max 6)'}
+                    </button>
+
+                    <div className="flex items-center gap-1 bg-slate-100/90 p-1 rounded-xl">
+                      {PRIMARY_TRAVEL_MODES.map(({ id, label, Icon }) => {
+                        const active = defaultTravelMode === id;
+                        return (
+                          <button
+                            key={id}
+                            type="button"
+                            onClick={() => handleGlobalTravelModeChange(id)}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                              active
+                                ? 'bg-white text-slate-900 shadow-xs'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            <Icon className="w-3.5 h-3.5" />
+                            <span className="hidden sm:inline">{label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {plannerError && (
+                    <div
+                      role="alert"
+                      className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-4 py-3"
+                    >
+                      {plannerError}
+                    </div>
+                  )}
+
+                  {needsRecalc && hasResults && (
+                    <div className="text-xs text-indigo-800 bg-indigo-50 border border-indigo-200/80 rounded-xl px-4 py-2.5 flex items-center justify-between gap-3">
+                      <span>Locations or travel modes changed.</span>
+                      <button
+                        type="submit"
+                        className="inline-flex items-center gap-1 font-semibold text-indigo-700 hover:underline whitespace-nowrap"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        Recalculate now
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Primary CTA */}
+                  <button
+                    type="submit"
+                    disabled={isCalculating}
+                    className="w-full py-3.5 px-6 rounded-xl bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700 disabled:opacity-60 transition-colors flex items-center justify-center gap-2 whitespace-nowrap"
+                  >
+                    {isCalculating ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        Calculating fairest midpoint...
+                      </>
+                    ) : (
+                      <>
+                        Find Our Midpoint
+                        <ArrowRight className="w-4 h-4" />
+                      </>
+                    )}
+                  </button>
+                </form>
+              </div>
+
+              {/* Right Column: Editorial Hero Visual (balanced stretch height) */}
+              <div className="lg:col-span-5 flex flex-col">
+                <div className="relative flex-1 min-h-[320px] rounded-2xl overflow-hidden border border-slate-200/80 bg-slate-100">
+                  {!heroImgFailed ? (
+                    <img
+                      src={HERO_IMAGE_PATH}
+                      alt="Friends meeting at a bright modern courtyard cafe"
+                      referrerPolicy="no-referrer"
+                      onError={() => setHeroImgFailed(true)}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <div className="w-full h-full bg-gradient-to-br from-indigo-100 via-sky-50 to-slate-100" />
+                  )}
+
+                  <div className="absolute inset-0 bg-gradient-to-t from-slate-950/85 via-slate-950/30 to-transparent flex flex-col justify-end p-6 sm:p-7 text-white">
+                    <div className="text-xs font-medium text-indigo-200">
+                      How Midway calculates fairness
+                    </div>
+                    <p className="mt-1.5 font-display text-xl font-semibold leading-snug">
+                      Real travel times, not just a dot between two pins.
+                    </p>
+                    <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-200">
+                      <span>Live road &amp; transit routing</span>
+                      <span aria-hidden="true">·</span>
+                      <span>Balanced commute gaps</span>
+                      <span aria-hidden="true">·</span>
+                      <span>Verified nearby venues</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* Interactive Map + Comparison + Places (Displayed once calculated) */}
+          {hasResults && activeArea && (
+            <motion.div
+              ref={resultsRef}
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.28 }}
+              className="space-y-16"
+            >
+              {/* Interactive Map Section */}
+              <section id="map" className="scroll-mt-24">
+                <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 mb-5">
+                  <div>
+                    <div className="text-xs font-semibold text-indigo-600">
+                      {activeArea.isFairest ? 'Fairest meeting area' : 'Selected alternative area'}
+                    </div>
+                    <h2 className="mt-0.5 font-display text-2xl sm:text-3xl font-semibold tracking-tight text-slate-900">
+                      {selectedPlace ? `${selectedPlace.name} · ${activeArea.name}` : activeArea.name}
+                    </h2>
+                  </div>
+                  <div className="flex items-center gap-4 text-xs text-slate-600">
+                    <button
+                      type="button"
+                      onClick={() => setFavoritesOpen(true)}
+                      className="inline-flex items-center gap-1.5 font-medium text-slate-700 hover:text-indigo-600 transition-colors whitespace-nowrap"
+                    >
+                      <Heart className="w-3.5 h-3.5" />
+                      Saved spots ({favorites.length})
+                    </button>
+                  </div>
+                </div>
+
+                <InteractiveMidwayMap
+                  participants={participants}
+                  activeArea={activeArea}
+                  geographicMidpoint={geographicMidpoint}
+                  places={places}
+                  selectedPlace={selectedPlace}
+                  routes={routes}
+                  isLoadingRoutes={isLoadingRoutes}
+                  onSelectPlace={handleSelectPlace}
+                />
+              </section>
+
+              {/* Compare Travel Convenience Section */}
+              <TravelComparisonSection
+                candidates={candidates}
+                activeAreaId={activeArea.id}
+                onSelectArea={handleSelectArea}
+              />
+
+              {/* Explore Nearby Places + Smart Filters + Surprise Us */}
+              <PlaceExplorerSection
+                areaName={activeArea.name}
+                places={places}
+                activeCategory={activeCategory}
+                isLoadingPlaces={isLoadingPlaces}
+                placesError={placesError}
+                selectedPlaceId={selectedPlace?.id || null}
+                favoritePlaceIds={favoritePlaceIds}
+                travelMode={defaultTravelMode}
+                maxDistanceMeters={maxDistanceMeters}
+                onCategoryChange={handleCategoryChange}
+                onMaxDistanceChange={handleMaxDistanceChange}
+                onTravelModeChange={handleGlobalTravelModeChange}
+                onSelectPlace={handleSelectPlace}
+                onToggleFavorite={handleToggleFavorite}
+                onRetryPlaces={() =>
+                  void refreshPlaces(
+                    activeArea,
+                    activeCategory,
+                    maxDistanceMeters,
+                    defaultTravelMode,
+                    true
+                  )
+                }
+              />
+
+              {/* Shareable Meetup Plan & WhatsApp Invite */}
+              <MeetupShareCard
+                area={activeArea}
+                selectedPlace={selectedPlace}
+                participants={participants}
+                routes={routes}
+                shareLink={activeShareLink}
+                isGeneratingLink={isGeneratingLink}
+                onGenerateShareLink={handleGenerateShareLink}
+              />
+            </motion.div>
+          )}
+        </main>
+
+        {/* Quiet Footer */}
+        <footer className="border-t border-slate-200/70 bg-white/60 mt-12">
+          <div className="max-w-7xl mx-auto px-5 sm:px-8 py-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500">
+            <div className="font-display font-semibold text-slate-800">
+              Midway – Meet in the Middle
+            </div>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+              <span>Maps, Places &amp; Routes powered by Google Maps Platform</span>
+              <span aria-hidden="true">·</span>
+              <a
+                href="https://maps.google.com/help/terms_maps/?utm_campaign=gmp_mcp_codeassist_v1_aistudio"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="hover:text-slate-900 underline"
+              >
+                Google Maps Terms
+              </a>
+              <span aria-hidden="true">·</span>
+              <a
+                href="https://policies.google.com/privacy?utm_campaign=gmp_mcp_codeassist_v1_aistudio"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="hover:text-slate-900 underline"
+              >
+                Privacy Policy
+              </a>
+            </div>
+          </div>
+        </footer>
+
+        {/* Saved Favorites Drawer */}
+        <SavedFavoritesDrawer
+          open={favoritesOpen}
+          user={user}
+          favorites={favorites}
+          isLoading={isLoadingFavorites}
+          onClose={() => setFavoritesOpen(false)}
+          onSignIn={() => void handleSignIn()}
+          onSignOut={() => void handleSignOut()}
+          onRemoveFavorite={(fav) => void handleRemoveFavoriteRecord(fav)}
+        />
+      </div>
+    </APIProvider>
+  );
+}

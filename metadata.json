@@ -1,0 +1,6 @@
+{
+  "name": "Midway – Meet in the Middle",
+  "description": "Enter everyone's starting locations to find the fairest midpoint based on real travel times, compare routes, and discover nearby places to meet.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,148 @@
+{
+  "entities": {
+    "FavoritePlace": {
+      "title": "FavoritePlace",
+      "description": "A user's saved favorite meetup place reference.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user who saved this place.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "placeId": {
+          "type": "string",
+          "description": "Google Place ID for refreshing live place information.",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "name": {
+          "type": "string",
+          "description": "Display name of the meetup place.",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "address": {
+          "type": "string",
+          "description": "Short formatted address of the place.",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "category": {
+          "type": "string",
+          "description": "Midway category label.",
+          "enum": ["food", "entertainment", "hangout", "activities", "other"]
+        },
+        "lat": {
+          "type": "number",
+          "description": "Latitude coordinate."
+        },
+        "lng": {
+          "type": "number",
+          "description": "Longitude coordinate."
+        },
+        "googleMapsUri": {
+          "type": "string",
+          "description": "Direct Google Maps URI.",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when saved."
+        }
+      },
+      "required": ["ownerId", "placeId", "name", "address", "category", "lat", "lng", "createdAt"]
+    },
+    "MeetupPlan": {
+      "title": "MeetupPlan",
+      "description": "A shareable meetup plan with participant starting locations, midpoint, and optional chosen venue.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the creator.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Short title for the meetup plan.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "travelMode": {
+          "type": "string",
+          "description": "Primary travel mode used for routing.",
+          "enum": ["DRIVE", "TRANSIT", "WALK", "BICYCLE", "TWO_WHEELER"]
+        },
+        "participants": {
+          "type": "array",
+          "description": "Bounded list (2-6) of participant starting points."
+        },
+        "areaName": {
+          "type": "string",
+          "description": "Selected practical meeting area name.",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "midpointLat": {
+          "type": "number",
+          "description": "Latitude of selected meeting area."
+        },
+        "midpointLng": {
+          "type": "number",
+          "description": "Longitude of selected meeting area."
+        },
+        "selectedPlaceId": {
+          "type": "string",
+          "description": "Optional chosen venue Google Place ID.",
+          "maxLength": 256
+        },
+        "selectedPlaceName": {
+          "type": "string",
+          "description": "Optional chosen venue name.",
+          "maxLength": 160
+        },
+        "selectedPlaceAddress": {
+          "type": "string",
+          "description": "Optional chosen venue short address.",
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "travelMode",
+        "participants",
+        "areaName",
+        "midpointLat",
+        "midpointLng",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/favorites/{favoriteId}": {
+      "schema": { "$ref": "#/entities/FavoritePlace" },
+      "description": "Private user-saved favorite meetup venues."
+    },
+    "/meetups/{meetupId}": {
+      "schema": { "$ref": "#/entities/MeetupPlan" },
+      "description": "Shareable meetup plans readable by link ID and manageable only by their creator."
+    }
+  }
+}
