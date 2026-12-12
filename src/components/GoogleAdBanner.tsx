@@ -13,8 +13,12 @@ const SLOT_ID_RE = /^\d{6,20}$/;
 const ADSENSE_CLIENT_ID = (
   import.meta.env.VITE_ADSENSE_CLIENT_ID || 'ca-pub-1495549365473325'
 ).trim();
-const DEFAULT_FOOTER_SLOT = (import.meta.env.VITE_ADSENSE_SLOT_FOOTER || '').trim();
-const DEFAULT_EXPLORE_SLOT = (import.meta.env.VITE_ADSENSE_SLOT_EXPLORE || '').trim();
+const DEFAULT_FOOTER_SLOT = (
+  import.meta.env.VITE_ADSENSE_SLOT_FOOTER || '3835806096'
+).trim();
+const DEFAULT_EXPLORE_SLOT = (
+  import.meta.env.VITE_ADSENSE_SLOT_EXPLORE || '8347390037'
+).trim();
 
 const CATEGORY_AD_SLOTS: Record<PlaceCategory, string> = {
   all: DEFAULT_EXPLORE_SLOT,
@@ -141,7 +145,7 @@ export const GoogleAdBanner: React.FC<GoogleAdBannerProps> = ({
             className="adsbygoogle block w-full"
             data-ad-client={ADSENSE_CLIENT_ID}
             data-ad-slot={slotId}
-            data-ad-format="horizontal"
+            data-ad-format="auto"
             data-full-width-responsive="true"
           />
         </div>
