@@ -1,5 +1,5 @@
-import React from 'react';
-import { ArrowRight, Check, Scale, TrainFront } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { ArrowRight, Check, ChevronLeft, ChevronRight, Scale, TrainFront } from 'lucide-react';
 import { formatDistance, formatDuration } from '../services/mapsApi';
 import type { CandidateArea } from '../types';
 import { TRAVEL_MODE_LABELS } from '../types';
@@ -15,6 +15,39 @@ export const TravelComparisonSection: React.FC<TravelComparisonSectionProps> = (
   activeAreaId,
   onSelectArea,
 }) => {
+  const sliderRef = useRef<HTMLDivElement | null>(null);
+  const [canScrollLeft, setCanScrollLeft] = useState(false);
+  const [canScrollRight, setCanScrollRight] = useState(false);
+
+  const updateScrollState = useCallback(() => {
+    const el = sliderRef.current;
+    if (!el) return;
+    setCanScrollLeft(el.scrollLeft > 4);
+    setCanScrollRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
+  }, []);
+
+  useEffect(() => {
+    updateScrollState();
+    const el = sliderRef.current;
+    if (!el) return;
+
+    const handleResize = () => updateScrollState();
+    window.addEventListener('resize', handleResize);
+    el.addEventListener('scroll', updateScrollState, { passive: true });
+
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(updateScrollState);
+      ro.observe(el);
+    }
+
+    return () => {
+      window.removeEventListener('resize', handleResize);
+      el.removeEventListener('scroll', updateScrollState);
+      ro?.disconnect();
+    };
+  }, [candidates, updateScrollState]);
+
   if (candidates.length === 0) return null;
 
   const maxSingleDuration = Math.max(
@@ -24,9 +57,27 @@ export const TravelComparisonSection: React.FC<TravelComparisonSectionProps> = (
     60
   );
 
+  const maxSingleDistance = Math.max(
+    ...candidates.flatMap((c) =>
+      c.participantMetrics.map((m) => m.distanceMeters ?? 0)
+    ),
+    100
+  );
+
+  const slideBy = (direction: 'prev' | 'next') => {
+    const el = sliderRef.current;
+    if (!el) return;
+    const firstCard = el.querySelector<HTMLElement>('button');
+    const step = firstCard ? firstCard.offsetWidth + 20 : 360;
+    el.scrollBy({
+      left: direction === 'next' ? step : -step,
+      behavior: 'smooth',
+    });
+  };
+
   return (
     <section id="compare" className="scroll-mt-24">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 mb-6">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 mb-5">
         <div>
           <h2 className="font-display text-2xl sm:text-3xl font-semibold tracking-tight text-slate-900">
             Compare travel convenience
@@ -35,12 +86,38 @@ export const TravelComparisonSection: React.FC<TravelComparisonSectionProps> = (
             We rank practical meeting hubs by travel-time fairness, total commute, and nearby transit—not just a raw map center.
           </p>
         </div>
-        <div className="text-xs text-slate-500 whitespace-nowrap shrink-0">
-          Select any area to update routes & places
+
+        <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
+          <span className="text-xs text-slate-500 whitespace-nowrap">
+            Select any area to update routes & places
+          </span>
+          <div className="inline-flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => slideBy('prev')}
+              disabled={!canScrollLeft}
+              aria-label="Scroll travel areas left"
+              className="w-8 h-8 rounded-full border border-slate-200 bg-white text-slate-700 flex items-center justify-center transition-colors hover:border-slate-300 hover:bg-slate-50 disabled:opacity-35 disabled:cursor-not-allowed"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => slideBy('next')}
+              disabled={!canScrollRight}
+              aria-label="Scroll travel areas right"
+              className="w-8 h-8 rounded-full border border-slate-200 bg-white text-slate-700 flex items-center justify-center transition-colors hover:border-slate-300 hover:bg-slate-50 disabled:opacity-35 disabled:cursor-not-allowed"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          </div>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
+      <div
+        ref={sliderRef}
+        className="flex flex-nowrap gap-4 sm:gap-5 overflow-x-auto no-scrollbar snap-x snap-mandatory scroll-smooth py-1.5 px-1 -mx-1"
+      >
         {candidates.map((area, idx) => {
           const isActive = area.id === activeAreaId;
           return (
@@ -48,15 +125,15 @@ export const TravelComparisonSection: React.FC<TravelComparisonSectionProps> = (
               key={area.id}
               type="button"
               onClick={() => onSelectArea(area)}
-              className={`text-left rounded-2xl p-6 transition-all border flex flex-col justify-between ${
+              className={`shrink-0 snap-start w-[85%] sm:w-[340px] lg:w-[365px] text-left rounded-2xl p-6 transition-all border flex flex-col items-stretch justify-between ${
                 isActive
                   ? 'bg-white border-indigo-600 ring-2 ring-indigo-600/15'
                   : 'bg-white border-slate-200/80 hover:border-slate-300'
               }`}
             >
-              <div>
+              <div className="w-full">
                 {/* Header Line */}
-                <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start justify-between gap-3 w-full">
                   <div className="min-w-0">
                     <div className="flex items-center gap-2 text-xs text-slate-500">
                       <span className={area.isFairest ? 'font-semibold text-indigo-600' : ''}>
@@ -93,18 +170,26 @@ export const TravelComparisonSection: React.FC<TravelComparisonSectionProps> = (
                 </div>
 
                 {/* Participant Commute Bars */}
-                <div className="mt-5 space-y-3">
+                <div className="mt-5 space-y-3.5 w-full">
                   {area.participantMetrics.map((m) => {
                     const pct =
                       m.durationSeconds !== null
-                        ? Math.max(8, Math.round((m.durationSeconds / maxSingleDuration) * 100))
-                        : 0;
+                        ? Math.max(12, Math.min(100, Math.round((m.durationSeconds / maxSingleDuration) * 100)))
+                        : m.distanceMeters !== null
+                          ? Math.max(12, Math.min(100, Math.round((m.distanceMeters / maxSingleDistance) * 100)))
+                          : 0;
+                    const barColor = m.color || '#4F46E5';
                     return (
-                      <div key={m.participantId}>
-                        <div className="flex items-baseline justify-between gap-2 text-xs">
-                          <span className="font-medium text-slate-700 truncate">
-                            {m.participantName}
-                            <span className="text-slate-400 font-normal ml-1.5">
+                      <div key={m.participantId} className="w-full">
+                        <div className="flex items-baseline justify-between gap-2 text-xs w-full">
+                          <span className="font-medium text-slate-700 truncate flex items-center gap-1.5">
+                            <span
+                              className="w-2 h-2 rounded-full shrink-0"
+                              style={{ backgroundColor: barColor }}
+                              aria-hidden="true"
+                            />
+                            <span className="truncate">{m.participantName}</span>
+                            <span className="text-slate-400 font-normal shrink-0">
                               {TRAVEL_MODE_LABELS[m.travelMode]}
                             </span>
                           </span>
@@ -117,12 +202,20 @@ export const TravelComparisonSection: React.FC<TravelComparisonSectionProps> = (
                             )}
                           </span>
                         </div>
-                        <div className="mt-1.5 h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
+                        <div
+                          className="mt-2 h-2.5 w-full rounded-full bg-slate-200/85 overflow-hidden"
+                          role="progressbar"
+                          aria-valuenow={pct}
+                          aria-valuemin={0}
+                          aria-valuemax={100}
+                          aria-label={`${m.participantName} travel time`}
+                        >
                           <div
                             className="h-full rounded-full transition-all duration-300"
                             style={{
                               width: `${pct}%`,
-                              backgroundColor: m.color,
+                              minWidth: pct > 0 ? '14px' : undefined,
+                              backgroundColor: barColor,
                             }}
                           />
                         </div>
@@ -133,7 +226,7 @@ export const TravelComparisonSection: React.FC<TravelComparisonSectionProps> = (
               </div>
 
               {/* Bottom Summary Strip */}
-              <div className="mt-6 pt-4 border-t border-slate-100 flex items-center justify-between gap-3 text-xs">
+              <div className="mt-6 pt-4 border-t border-slate-100 flex items-center justify-between gap-3 text-xs w-full">
                 <div>
                   <div className="text-slate-500">Total travel time</div>
                   <div className="mt-0.5 font-mono tabular-nums font-semibold text-slate-900">

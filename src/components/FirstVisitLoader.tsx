@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 
-const FIRST_VISIT_STORAGE_KEY = 'midway_first_visit_loader_seen_v1';
-const DISPLAY_DURATION_MS = 2200;
+const FIRST_VISIT_STORAGE_KEY = 'midway_first_visit_loader_seen_v2';
+const DISPLAY_DURATION_MS = 3000;
 const FADE_DURATION_MS = 450;
 
 let fallbackVisitedInMemory = false;
@@ -26,9 +26,13 @@ function markVisited(): void {
 
 interface MidwayLogoMarkProps {
   className?: string;
+  animated?: boolean;
 }
 
-export const MidwayLogoMark: React.FC<MidwayLogoMarkProps> = ({ className = 'w-24 h-24' }) => (
+export const MidwayLogoMark: React.FC<MidwayLogoMarkProps> = ({
+  className = 'w-24 h-24',
+  animated = false,
+}) => (
   <svg
     viewBox="0 0 96 96"
     fill="none"
@@ -36,14 +40,34 @@ export const MidwayLogoMark: React.FC<MidwayLogoMarkProps> = ({ className = 'w-2
     className={className}
     aria-hidden="true"
   >
+    {/* Left path drawing smoothly toward the central meeting point */}
     <path
-      d="M18 70V34C18 24 30.5 23 35 29L48 46L61 29C65.5 23 78 24 78 34V70"
+      d="M18 70V34C18 24 30.5 23 35 29L48 46"
+      pathLength={100}
       stroke="currentColor"
       strokeWidth="7.5"
       strokeLinecap="round"
       strokeLinejoin="round"
+      className={animated ? 'midway-logo-path' : undefined}
     />
-    <circle cx="48" cy="65" r="6.5" fill="#818CF8" />
+    {/* Right path drawing symmetrically to meet in the middle */}
+    <path
+      d="M78 70V34C78 24 65.5 23 61 29L48 46"
+      pathLength={100}
+      stroke="currentColor"
+      strokeWidth="7.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={animated ? 'midway-logo-path' : undefined}
+    />
+    {/* Central midpoint dot materializing as both paths converge */}
+    <circle
+      cx="48"
+      cy="65"
+      r="6.5"
+      fill="#818CF8"
+      className={animated ? 'midway-logo-dot' : undefined}
+    />
   </svg>
 );
 
@@ -93,10 +117,10 @@ export const FirstVisitLoader: React.FC = () => {
       }`}
     >
       <div className="relative flex items-center justify-center">
-        {/* Soft radial brightness halo behind the stationary mark */}
+        {/* Soft radial brightness halo rising once the mark forms */}
         <div
           aria-hidden="true"
-          className="absolute w-60 h-60 sm:w-72 sm:h-72 rounded-full midway-loader-halo pointer-events-none"
+          className="absolute w-64 h-64 sm:w-72 sm:h-72 rounded-full midway-loader-halo pointer-events-none"
         />
 
         {/* Contour-matched soft brightness bloom layer */}
@@ -107,9 +131,9 @@ export const FirstVisitLoader: React.FC = () => {
           <MidwayLogoMark className="w-24 h-24 sm:w-28 sm:h-28" />
         </div>
 
-        {/* Crisp, completely stationary foreground brand mark */}
+        {/* Stationary, razor-sharp foreground mark with symmetrical creation draw-in */}
         <div className="relative text-white midway-loader-mark">
-          <MidwayLogoMark className="w-24 h-24 sm:w-28 sm:h-28" />
+          <MidwayLogoMark className="w-24 h-24 sm:w-28 sm:h-28" animated />
         </div>
       </div>
     </div>

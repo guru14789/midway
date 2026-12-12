@@ -67,6 +67,13 @@ function MapPolylinesAndBounds({
     if (targetLocation) pts.push(targetLocation);
     if (pts.length === 0) return;
 
+    if (pts.length === 1) {
+      map.panTo(pts[0]);
+      map.setZoom(13);
+      lastFittedKeyRef.current = boundsKey;
+      return;
+    }
+
     const bounds = new coreLib.LatLngBounds();
     pts.forEach((pt) => bounds.extend(pt));
     // Also include top 3 nearby places if very close so pins stay framed
@@ -148,37 +155,43 @@ export const InteractiveMidwayMap: React.FC<InteractiveMidwayMapProps> = ({
   const initialCenter = activeTarget || pinnedParticipants[0]?.location || DEFAULT_CENTER;
 
   return (
-    <div className="bg-white border border-slate-200/80 rounded-2xl overflow-hidden">
+    <div className="bg-white border border-slate-200/90 rounded-2xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03),0_16px_40px_-16px_rgba(15,23,42,0.07)] flex flex-col h-full">
       {/* Compact Map Legend Bar */}
-      <div className="px-5 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-slate-600">
-          {pinnedParticipants.map((p, idx) => {
-            const route = routes.find((r) => r.participantId === p.id);
-            const fallbackMetric = activeArea?.participantMetrics.find(
-              (m) => m.participantId === p.id
-            );
-            const dur = route?.durationSeconds ?? fallbackMetric?.durationSeconds;
-            const dist = route?.distanceMeters ?? fallbackMetric?.distanceMeters;
+      <div className="px-5 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3 shrink-0">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-600">
+          {pinnedParticipants.length > 0 ? (
+            pinnedParticipants.map((p, idx) => {
+              const route = routes.find((r) => r.participantId === p.id);
+              const fallbackMetric = activeArea?.participantMetrics.find(
+                (m) => m.participantId === p.id
+              );
+              const dur = route?.durationSeconds ?? fallbackMetric?.durationSeconds;
+              const dist = route?.distanceMeters ?? fallbackMetric?.distanceMeters;
 
-            return (
-              <div key={p.id} className="flex items-center gap-2 whitespace-nowrap">
-                <span
-                  className="w-2.5 h-2.5 rounded-full shrink-0"
-                  style={{ backgroundColor: p.color }}
-                  aria-hidden="true"
-                />
-                <span className="font-medium text-slate-800">
-                  {p.name || `Person ${idx + 1}`}
-                </span>
-                {dur != null && (
-                  <span className="font-mono tabular-nums text-slate-500">
-                    {formatDuration(dur)}
-                    {dist != null ? ` · ${formatDistance(dist)}` : ''}
+              return (
+                <div key={p.id} className="flex items-center gap-2 whitespace-nowrap">
+                  <span
+                    className="w-2.5 h-2.5 rounded-full shrink-0"
+                    style={{ backgroundColor: p.color }}
+                    aria-hidden="true"
+                  />
+                  <span className="font-medium text-slate-800">
+                    {p.name || `Person ${idx + 1}`}
                   </span>
-                )}
-              </div>
-            );
-          })}
+                  {dur != null && (
+                    <span className="font-mono tabular-nums text-slate-500">
+                      {formatDuration(dur)}
+                      {dist != null ? ` · ${formatDistance(dist)}` : ''}
+                    </span>
+                  )}
+                </div>
+              );
+            })
+          ) : (
+            <span className="text-slate-500">
+              Live midpoint map · Enter locations to preview pins &amp; routes
+            </span>
+          )}
         </div>
 
         <div className="text-xs text-slate-500 whitespace-nowrap shrink-0">
@@ -193,7 +206,7 @@ export const InteractiveMidwayMap: React.FC<InteractiveMidwayMapProps> = ({
       </div>
 
       {/* Explicit-height Map Container (CF2 compliance) */}
-      <div className="relative w-full h-[460px] lg:h-[540px]">
+      <div className="relative w-full flex-1 min-h-[420px] lg:min-h-[520px]">
         <GoogleMap
           mapId="DEMO_MAP_ID"
           defaultCenter={initialCenter}

@@ -9,8 +9,8 @@
 @layer base {
   html {
     font-family: var(--font-sans);
-    background-color: #f7f8fc;
-    color: #0f172a;
+    background-color: #ffffff;
+    color: #09090b;
     scroll-behavior: smooth;
     -webkit-font-smoothing: antialiased;
   }
@@ -25,31 +25,63 @@
 }
 
 .midway-canvas {
-  background-color: #f7f8fc;
-  background-image:
-    radial-gradient(ellipse 80% 50% at 15% -10%, rgba(99, 102, 241, 0.09), transparent 60%),
-    radial-gradient(ellipse 65% 45% at 88% 0%, rgba(59, 130, 246, 0.07), transparent 55%);
+  background-color: #ffffff;
+  background-image: linear-gradient(180deg, #fafafa 0%, #ffffff 320px);
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
 
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+@keyframes midway-path-draw {
+  0% {
+    stroke-dashoffset: 102;
+    opacity: 0.35;
+  }
+  15% {
+    opacity: 1;
+  }
+  100% {
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+}
+
+@keyframes midway-dot-create {
+  0% {
+    opacity: 0;
+    transform: scale(0.25);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
 @keyframes midway-glow-halo {
   0%, 100% {
-    opacity: 0.16;
+    opacity: 0;
   }
   50% {
-    opacity: 0.8;
+    opacity: 0.82;
   }
 }
 
 @keyframes midway-glow-bloom {
   0%, 100% {
-    opacity: 0.08;
+    opacity: 0;
   }
   50% {
-    opacity: 0.68;
+    opacity: 0.72;
   }
 }
 
@@ -58,38 +90,53 @@
     filter: brightness(1);
   }
   50% {
-    filter: brightness(1.18);
+    filter: brightness(1.2);
   }
 }
 
 .midway-loader-backdrop {
-  background-color: #0e1126;
+  background-color: #000000;
+}
+
+.midway-logo-path {
+  stroke-dasharray: 102;
+  stroke-dashoffset: 102;
+  animation: midway-path-draw 1.1s cubic-bezier(0.22, 1, 0.36, 1) 0.12s forwards;
+}
+
+.midway-logo-dot {
+  transform-origin: 48px 65px;
+  opacity: 0;
+  animation: midway-dot-create 0.5s cubic-bezier(0.16, 1, 0.3, 1) 0.9s forwards;
 }
 
 .midway-loader-halo {
   background: radial-gradient(
     circle at 50% 50%,
-    rgba(129, 140, 248, 0.36) 0%,
-    rgba(99, 102, 241, 0.14) 36%,
-    rgba(14, 17, 38, 0) 70%
+    rgba(129, 140, 248, 0.32) 0%,
+    rgba(255, 255, 255, 0.1) 34%,
+    rgba(0, 0, 0, 0) 70%
   );
+  opacity: 0;
   will-change: opacity;
-  animation: midway-glow-halo 2s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+  animation: midway-glow-halo 1.9s cubic-bezier(0.45, 0.05, 0.55, 0.95) 1.05s infinite;
 }
 
 .midway-loader-bloom {
-  filter: blur(11px);
+  filter: blur(12px);
+  opacity: 0;
   will-change: opacity;
-  animation: midway-glow-bloom 2s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+  animation: midway-glow-bloom 1.9s cubic-bezier(0.45, 0.05, 0.55, 0.95) 1.05s infinite;
 }
 
 .midway-loader-mark {
   will-change: filter;
-  animation: midway-mark-bright 2s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+  animation: midway-mark-bright 1.9s cubic-bezier(0.45, 0.05, 0.55, 0.95) 1.05s infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
+    animation-delay: 0ms !important;
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;

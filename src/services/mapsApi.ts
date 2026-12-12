@@ -213,24 +213,50 @@ export function decodeGuestSharePayload(encoded: string): SharedMeetupPayload | 
   }
 }
 
-export function buildWhatsAppShareUrl(options: {
+export interface RouteShareOptions {
   area: CandidateArea;
   selectedPlace: PlaceRecommendation | null;
   routes: ComputedParticipantRoute[];
   participants: ParticipantInput[];
-  shareLink: string;
-}): string {
-  const { area, selectedPlace, routes, participants, shareLink } = options;
+}
+
+export interface RouteShareDetails {
+  title: string;
+  shortText: string;
+  fullText: string;
+  mapsLocationUrl: string;
+  directionsLink: string;
+  links: {
+    whatsapp: string;
+    telegram: string;
+    x: string;
+    facebook: string;
+    linkedin: string;
+    reddit: string;
+    sms: string;
+    email: string;
+  };
+}
+
+export function buildRouteShareDetails(options: RouteShareOptions): RouteShareDetails {
+  const { area, selectedPlace, routes, participants } = options;
   const venueName = selectedPlace ? selectedPlace.name : area.name;
   const venueAddress = selectedPlace
     ? selectedPlace.shortAddress || selectedPlace.address
     : area.subtitle;
+
+  const mapsLocationUrl = selectedPlace
+    ? selectedPlace.googleMapsUri ||
+      `https://www.google.com/maps/search/?api=1&query=${selectedPlace.location.lat},${selectedPlace.location.lng}&query_place_id=${encodeURIComponent(selectedPlace.id)}`
+    : `https://www.google.com/maps/search/?api=1&query=${area.location.lat},${area.location.lng}`;
+
   const directionsLink = selectedPlace
     ? selectedPlace.directionsUri
     : `https://www.google.com/maps/dir/?api=1&destination=${area.location.lat},${area.location.lng}`;
 
-  const timeLines = participants
-    .filter((p) => p.location)
+  const pinnedParticipants = participants.filter((p) => p.location);
+
+  const timeLines = pinnedParticipants
     .map((p) => {
       const route = routes.find((r) => r.participantId === p.id);
       const metric = area.participantMetrics.find((m) => m.participantId === p.id);
@@ -241,18 +267,53 @@ export function buildWhatsAppShareUrl(options: {
     })
     .join('\n');
 
-  const lines = [
-    `Midway Meetup Plan`,
-    ``,
-    `Meeting spot: ${venueName}`,
-    venueAddress ? `Address: ${venueAddress}` : '',
-    ``,
-    `Travel times:`,
-    timeLines,
-    ``,
-    `Directions: ${directionsLink}`,
-    `Full Midway plan: ${shareLink}`,
-  ].filter(Boolean);
+  const compactTimes = pinnedParticipants
+    .map((p) => {
+      const route = routes.find((r) => r.participantId === p.id);
+      const metric = area.participantMetrics.find((m) => m.participantId === p.id);
+      const sec = route?.durationSeconds ?? metric?.durationSeconds;
+      return `${p.name}: ${formatDuration(sec)}`;
+    })
+    .join(' · ');
 
-  return `https://wa.me/?text=${encodeURIComponent(lines.join('\n'))}`;
+  const title = `Meet at ${venueName}`;
+  const shortText = `Let's meet at ${venueName}${compactTimes ? ` (${compactTimes})` : ''}.`;
+
+  const summaryWithoutUrl = [
+    `Meetup Location: ${venueName}`,
+    venueAddress ? `Address: ${venueAddress}` : '',
+    timeLines ? `\nTravel times:\n${timeLines}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n')
+    .trim();
+
+  const fullText = [
+    summaryWithoutUrl,
+    ``,
+    `Google Maps location: ${mapsLocationUrl}`,
+    `Directions: ${directionsLink}`,
+  ].join('\n');
+
+  return {
+    title,
+    shortText,
+    fullText,
+    mapsLocationUrl,
+    directionsLink,
+    links: {
+      whatsapp: `https://wa.me/?text=${encodeURIComponent(fullText)}`,
+      telegram: `https://t.me/share/url?url=${encodeURIComponent(mapsLocationUrl)}&text=${encodeURIComponent(summaryWithoutUrl)}`,
+      x: `https://twitter.com/intent/tweet?text=${encodeURIComponent(shortText)}&url=${encodeURIComponent(mapsLocationUrl)}`,
+      facebook: `https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(mapsLocationUrl)}&quote=${encodeURIComponent(shortText)}`,
+      linkedin: `https://www.linkedin.com/sharing/share-offsite/?url=${encodeURIComponent(mapsLocationUrl)}`,
+      reddit: `https://www.reddit.com/submit?url=${encodeURIComponent(mapsLocationUrl)}&title=${encodeURIComponent(shortText)}`,
+      sms: `sms:?&body=${encodeURIComponent(fullText)}`,
+      email: `mailto:?subject=${encodeURIComponent(title)}&body=${encodeURIComponent(fullText)}`,
+    },
+  };
+}
+
+export function buildWhatsAppShareUrl(options: RouteShareOptions): string {
+  return buildRouteShareDetails(options).links.whatsapp;
 }

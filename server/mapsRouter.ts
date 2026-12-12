@@ -3,6 +3,9 @@ import type { Request, Response } from 'express';
 
 const SOLUTION_ID = 'gmp_mcp_codeassist_v1_aistudio';
 
+const PHOTO_URI_CACHE = new Map<string, { uri: string; expiresAt: number }>();
+const PHOTO_CACHE_TTL_MS = 20 * 60 * 1000;
+
 function getMapsApiKey(): string {
   return process.env.GOOGLE_MAPS_API_KEY || process.env.VITE_GOOGLE_MAPS_API_KEY || '';
 }
@@ -1037,14 +1040,32 @@ export function createMapsRouter(): express.Router {
 
       const bestLocation = finalCandidates[0]?.location || centroid;
 
-      const normalizedPlaces = hangoutPlaces
+      let normalizedPlaces = hangoutPlaces
         .map((pl) => normalizePlace(pl, bestLocation, primaryMode))
-        .filter((p): p is NonNullable<typeof p> => p !== null)
-        .sort((a, b) => {
-          const scoreA = (a.rating || 3.8) * 10 - a.distanceFromMidpointMeters / 1000;
-          const scoreB = (b.rating || 3.8) * 10 - b.distanceFromMidpointMeters / 1000;
-          return scoreB - scoreA;
-        });
+        .filter((p): p is NonNullable<typeof p> => p !== null && p.rating !== null && p.rating > 4)
+        .sort((a, b) => mostRatedScore(b) - mostRatedScore(a));
+
+      if (normalizedPlaces.length < 6) {
+        const extraRes = await fetchNearbyPlaces(
+          apiKey,
+          bestLocation,
+          Math.max(hubSearchRadius, 5000),
+          CATEGORY_INCLUDED_TYPES.all,
+          20
+        );
+        if (!extraRes.error && !extraRes.quotaExceeded && extraRes.places.length > 0) {
+          const mergedMap = new Map(normalizedPlaces.map((p) => [p.id, p]));
+          for (const pl of extraRes.places) {
+            const norm = normalizePlace(pl, bestLocation, primaryMode);
+            if (norm && norm.rating !== null && norm.rating > 4 && !mergedMap.has(norm.id)) {
+              mergedMap.set(norm.id, norm);
+            }
+          }
+          normalizedPlaces = Array.from(mergedMap.values()).sort(
+            (a, b) => mostRatedScore(b) - mostRatedScore(a)
+          );
+        }
+      }
 
       res.json({
         geographicMidpoint: centroid,
@@ -1114,7 +1135,7 @@ export function createMapsRouter(): express.Router {
 
         const normalized = result.places
           .map((pl) => normalizePlace(pl, { lat, lng }, mode))
-          .filter((p): p is NonNullable<typeof p> => p !== null)
+          .filter((p): p is NonNullable<typeof p> => p !== null && p.rating !== null && p.rating > 4)
           .map((p) => ({ ...p, category: 'food' as const }))
           .sort((a, b) => {
             const aIsRestaurant =
@@ -1135,14 +1156,15 @@ export function createMapsRouter(): express.Router {
             { lat, lng },
             radius,
             'sports turf box cricket football turf',
-            10
+            15,
+            4.0
           ),
           fetchNearbyPlaces(
             apiKey,
             { lat, lng },
             radius,
             CATEGORY_INCLUDED_TYPES.entertainment,
-            16
+            20
           ),
         ]);
 
@@ -1188,7 +1210,7 @@ export function createMapsRouter(): express.Router {
         }
 
         const allEntertainment = Object.values(deduped).filter(
-          (p): p is NonNullable<typeof p> => p !== null
+          (p): p is NonNullable<typeof p> => p !== null && p.rating !== null && p.rating > 4
         );
 
         const turfs = allEntertainment
@@ -1232,7 +1254,7 @@ export function createMapsRouter(): express.Router {
 
       const normalized = result.places
         .map((pl) => normalizePlace(pl, { lat, lng }, mode))
-        .filter((p): p is NonNullable<typeof p> => p !== null)
+        .filter((p): p is NonNullable<typeof p> => p !== null && p.rating !== null && p.rating > 4)
         .sort((a, b) => mostRatedScore(b) - mostRatedScore(a));
 
       res.json({ places: normalized });
@@ -1395,7 +1417,7 @@ export function createMapsRouter(): express.Router {
     }
   });
 
-  // 5. Place Photos (New) Proxy (keeps API key server-side & validates photo resource format)
+  // 5. Place Photos (New) Proxy (keeps API key server-side & redirects browser to CDN photoUri to avoid datacenter 429s)
   router.get('/photo', async (req: Request, res: Response) => {
     const apiKey = getMapsApiKey();
     if (!apiKey) {
@@ -1413,14 +1435,21 @@ export function createMapsRouter(): express.Router {
       return;
     }
 
+    const cacheKey = `${name}:${maxWidthPx}:${maxHeightPx}`;
+    const cached = PHOTO_URI_CACHE.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      res.setHeader('Cache-Control', 'private, max-age=900');
+      res.redirect(302, cached.uri);
+      return;
+    }
+
     try {
-      const url = `https://places.googleapis.com/v1/${name}/media?maxWidthPx=${maxWidthPx}&maxHeightPx=${maxHeightPx}`;
+      const url = `https://places.googleapis.com/v1/${name}/media?maxWidthPx=${maxWidthPx}&maxHeightPx=${maxHeightPx}&skipHttpRedirect=true`;
       const resp = await fetch(url, {
         headers: {
           'X-Goog-Api-Key': apiKey,
           'X-Goog-Maps-Solution-ID': SOLUTION_ID,
         },
-        redirect: 'follow',
       });
 
       if (resp.status === 429) {
@@ -1428,16 +1457,45 @@ export function createMapsRouter(): express.Router {
         return;
       }
 
-      if (!resp.ok) {
-        res.status(resp.status).end();
+      if (resp.ok) {
+        const data = (await resp.json().catch(() => ({}))) as { photoUri?: string };
+        if (typeof data.photoUri === 'string' && /^https:\/\/[a-z0-9.-]+\//i.test(data.photoUri)) {
+          if (PHOTO_URI_CACHE.size > 400) {
+            const firstKey = PHOTO_URI_CACHE.keys().next().value;
+            if (firstKey) PHOTO_URI_CACHE.delete(firstKey);
+          }
+          PHOTO_URI_CACHE.set(cacheKey, {
+            uri: data.photoUri,
+            expiresAt: Date.now() + PHOTO_CACHE_TTL_MS,
+          });
+          res.setHeader('Cache-Control', 'private, max-age=900');
+          res.redirect(302, data.photoUri);
+          return;
+        }
+      }
+
+      // Fallback: check manual redirect Location header without fetching CDN from server IP
+      const manualUrl = `https://places.googleapis.com/v1/${name}/media?maxWidthPx=${maxWidthPx}&maxHeightPx=${maxHeightPx}`;
+      const manualResp = await fetch(manualUrl, {
+        headers: {
+          'X-Goog-Api-Key': apiKey,
+          'X-Goog-Maps-Solution-ID': SOLUTION_ID,
+        },
+        redirect: 'manual',
+      });
+
+      const location = manualResp.headers.get('location');
+      if (location && /^https:\/\/[a-z0-9.-]+\//i.test(location)) {
+        PHOTO_URI_CACHE.set(cacheKey, {
+          uri: location,
+          expiresAt: Date.now() + PHOTO_CACHE_TTL_MS,
+        });
+        res.setHeader('Cache-Control', 'private, max-age=900');
+        res.redirect(302, location);
         return;
       }
 
-      const contentType = resp.headers.get('content-type') || 'image/jpeg';
-      res.setHeader('Content-Type', contentType);
-      res.setHeader('Cache-Control', 'no-store');
-      const arrayBuf = await resp.arrayBuffer();
-      res.send(Buffer.from(arrayBuf));
+      res.status(manualResp.status || 404).end();
     } catch (err) {
       console.error('Place photo proxy error:', err);
       res.status(502).end();

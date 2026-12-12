@@ -18,10 +18,16 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  updateDoc,
   where,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
-import type { FavoritePlaceRecord, PlaceRecommendation, SharedMeetupPayload } from './types';
+import type {
+  FavoritePlaceRecord,
+  MeetupHistoryRecord,
+  PlaceRecommendation,
+  SharedMeetupPayload,
+} from './types';
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
@@ -266,5 +272,75 @@ export async function getSharedMeetupPlan(
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+function extractTimestampMs(val: unknown): number {
+  if (!val) return 0;
+  if (typeof val === 'object' && val !== null && 'toMillis' in val && typeof (val as { toMillis: () => number }).toMillis === 'function') {
+    return (val as { toMillis: () => number }).toMillis();
+  }
+  if (typeof val === 'object' && val !== null && 'seconds' in val && typeof (val as { seconds: number }).seconds === 'number') {
+    return (val as { seconds: number }).seconds * 1000;
+  }
+  return 0;
+}
+
+export async function fetchUserMeetupHistory(uid: string): Promise<MeetupHistoryRecord[]> {
+  const path = 'meetups';
+  try {
+    const q = query(collection(db, path), where('ownerId', '==', uid), limit(30));
+    const snap = await getDocs(q);
+    const items: MeetupHistoryRecord[] = snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        ownerId: String(data.ownerId || uid),
+        title: String(data.title || 'Midway Meetup'),
+        travelMode: (data.travelMode || 'DRIVE') as MeetupHistoryRecord['travelMode'],
+        participants: Array.isArray(data.participants) ? data.participants : [],
+        areaName: String(data.areaName || 'Midpoint'),
+        midpointLat: Number(data.midpointLat || 0),
+        midpointLng: Number(data.midpointLng || 0),
+        selectedPlaceId: data.selectedPlaceId ? String(data.selectedPlaceId) : undefined,
+        selectedPlaceName: data.selectedPlaceName ? String(data.selectedPlaceName) : undefined,
+        selectedPlaceAddress: data.selectedPlaceAddress
+          ? String(data.selectedPlaceAddress)
+          : undefined,
+        createdAtMs: extractTimestampMs(data.updatedAt) || extractTimestampMs(data.createdAt),
+      };
+    });
+    return items.sort((a, b) => b.createdAtMs - a.createdAtMs);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function updateMeetupHistoryVenue(
+  meetupId: string,
+  place: PlaceRecommendation
+): Promise<void> {
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(meetupId)) return;
+  const path = `meetups/${meetupId}`;
+  try {
+    await updateDoc(doc(db, 'meetups', meetupId), {
+      title: `Meet at ${place.name}`.slice(0, 120),
+      selectedPlaceId: place.id.slice(0, 256),
+      selectedPlaceName: place.name.slice(0, 160),
+      selectedPlaceAddress: (place.shortAddress || place.address || '').slice(0, 300),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteMeetupHistoryItem(meetupId: string): Promise<void> {
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(meetupId)) return;
+  const path = `meetups/${meetupId}`;
+  try {
+    await deleteDoc(doc(db, 'meetups', meetupId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }

@@ -173,38 +173,36 @@ export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps>
 
   return (
     <div ref={containerRef} className="relative">
-      <div className="flex items-center justify-between gap-2 mb-1.5">
+      <div className="flex items-center justify-between gap-2 mb-2">
         <div className="flex items-center gap-2 min-w-0">
           <span
-            className="w-6 h-6 rounded-full text-[11px] font-semibold text-white flex items-center justify-center shrink-0 tabular-nums"
+            className="w-2.5 h-2.5 rounded-full shrink-0"
             style={{ backgroundColor: participant.color }}
             aria-hidden="true"
-          >
-            {index + 1}
-          </span>
+          />
           <input
             type="text"
             value={participant.name}
             onChange={(e) => onUpdate(participant.id, { name: e.target.value.slice(0, 32) })}
             aria-label={`Name for participant ${index + 1}`}
-            className="text-xs font-semibold text-slate-700 bg-transparent border-0 p-0 focus:outline-none focus:ring-0 w-36 truncate hover:text-indigo-600"
+            className="text-xs font-medium text-slate-700 bg-transparent border-0 p-0 focus:outline-none focus:ring-0 w-36 truncate hover:text-slate-950"
           />
           {participant.location && (
-            <span className="text-xs text-emerald-700 flex items-center gap-1 shrink-0">
-              <CheckCircle2 className="w-3.5 h-3.5" />
-              Pinned
+            <span className="text-[11px] font-medium text-emerald-700 flex items-center gap-1 shrink-0">
+              <CheckCircle2 className="w-3 h-3" />
+              Ready
             </span>
           )}
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
           <select
             value={modeValue}
             onChange={(e) =>
               onUpdate(participant.id, { travelMode: e.target.value as TravelMode })
             }
             aria-label={`Travel mode for ${participant.name}`}
-            className="text-xs text-slate-600 bg-slate-100/80 hover:bg-slate-100 rounded-lg px-2 py-1 border border-transparent focus:border-indigo-300 cursor-pointer"
+            className="text-xs font-medium text-slate-500 hover:text-slate-800 bg-transparent hover:bg-slate-100/80 rounded-md px-2 py-1 border border-transparent focus:border-slate-300 cursor-pointer transition-colors"
           >
             {(Object.keys(TRAVEL_MODE_LABELS) as TravelMode[]).map((mode) => (
               <option key={mode} value={mode}>
@@ -217,9 +215,9 @@ export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps>
             <button
               type="button"
               onClick={() => onRemove(participant.id)}
-              className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg transition-colors"
+              className="p-1 text-slate-400 hover:text-rose-600 rounded-md transition-colors"
               aria-label={`Remove ${participant.name}`}
-              title="Remove friend"
+              title="Remove location"
             >
               <Trash2 className="w-3.5 h-3.5" />
             </button>
@@ -253,18 +251,18 @@ export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps>
             }
           }}
           placeholder={placeholder}
-          className={`w-full pl-10 pr-24 py-3 text-sm bg-slate-50/70 hover:bg-white focus:bg-white rounded-xl border transition-colors text-slate-900 placeholder:text-slate-400 ${
+          className={`w-full pl-10 pr-24 py-3 text-sm bg-white rounded-xl border transition-colors text-slate-950 placeholder:text-slate-400 ${
             localError
               ? 'border-rose-300 focus:border-rose-500'
               : participant.location
-                ? 'border-indigo-200 bg-white'
-                : 'border-slate-200 focus:border-indigo-500'
+                ? 'border-slate-300'
+                : 'border-slate-200 hover:border-slate-300 focus:border-indigo-600'
           }`}
         />
 
-        <div className="absolute right-2 flex items-center gap-1">
+        <div className="absolute right-2 flex items-center gap-0.5">
           {(isLoading || isResolving || isLocating) && (
-            <Loader2 className="w-4 h-4 text-indigo-500 animate-spin mr-1" />
+            <Loader2 className="w-4 h-4 text-indigo-600 animate-spin mr-1" />
           )}
 
           {participant.query && !isLocating && (
@@ -291,7 +289,7 @@ export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps>
             type="button"
             onClick={handleUseCurrentLocation}
             disabled={isLocating}
-            className="p-1.5 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors"
+            className="p-1.5 text-slate-400 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors"
             title="Use current location"
             aria-label={`Use current location for ${participant.name}`}
           >
@@ -301,13 +299,13 @@ export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps>
       </div>
 
       {participant.formattedAddress && participant.formattedAddress !== participant.query && (
-        <p className="mt-1 text-xs text-slate-500 truncate pl-1">
+        <p className="mt-1.5 text-xs text-slate-500 truncate pl-0.5">
           {participant.formattedAddress}
         </p>
       )}
 
       {localError && (
-        <p className="mt-1 text-xs text-rose-600 pl-1" role="alert">
+        <p className="mt-1.5 text-xs text-rose-600 pl-0.5" role="alert">
           {localError}
         </p>
       )}

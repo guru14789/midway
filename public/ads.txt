@@ -1,0 +1,4 @@
+# Google AdSense Authorized Digital Sellers (ads.txt)
+# Replace pub-0000000000000000 with your real Google AdSense Publisher ID
+# (found in Google AdSense -> Account -> Account information) before deploying.
+# google.com, pub-0000000000000000, DIRECT, f08c47fec0942fa0

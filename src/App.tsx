@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { APIProvider } from '@vis.gl/react-google-maps';
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import { motion } from 'motion/react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowRight,
   Car,
@@ -11,6 +11,7 @@ import {
   Loader2,
   Plus,
   RefreshCw,
+  Share2,
   TrainFront,
   User as UserIcon,
 } from 'lucide-react';
@@ -19,16 +20,20 @@ import { InteractiveMidwayMap } from './components/InteractiveMidwayMap';
 import { TravelComparisonSection } from './components/TravelComparisonSection';
 import { PlaceExplorerSection } from './components/PlaceExplorerSection';
 import { MeetupShareCard, SavedFavoritesDrawer } from './components/ShareAndFavoritesBar';
-import { FirstVisitLoader } from './components/FirstVisitLoader';
+import { FirstVisitLoader, MidwayLogoMark } from './components/FirstVisitLoader';
+import { GoogleAdBanner } from './components/GoogleAdBanner';
 import {
   auth,
   createSharedMeetupPlan,
+  deleteMeetupHistoryItem,
   fetchUserFavorites,
+  fetchUserMeetupHistory,
   getSharedMeetupPlan,
   removeFavoritePlace,
   saveFavoritePlace,
   signInWithGoogle,
   signOutUser,
+  updateMeetupHistoryVenue,
 } from './firebase';
 import {
   calculateSmartMidpoint,
@@ -43,6 +48,7 @@ import type {
   ComputedParticipantRoute,
   FavoritePlaceRecord,
   LatLng,
+  MeetupHistoryRecord,
   ParticipantInput,
   PlaceCategory,
   PlaceRecommendation,
@@ -106,16 +112,56 @@ function saveLocalFavorites(items: FavoritePlaceRecord[]) {
   }
 }
 
+const FOOTER_CREDITS = [
+  { prefix: 'This is a product of ', highlight: 'Intelheavn' },
+  { prefix: 'Created by ', highlight: 'Sreekumar' },
+] as const;
+
+const FooterCreditLoop: React.FC = () => {
+  const [index, setIndex] = useState(0);
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setIndex((prev) => (prev + 1) % FOOTER_CREDITS.length);
+    }, 3200);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const current = FOOTER_CREDITS[index];
+
+  return (
+    <span className="relative inline-flex items-center h-5 overflow-hidden">
+      <AnimatePresence mode="wait" initial={false}>
+        <motion.span
+          key={current.highlight}
+          initial={{ opacity: 0, y: 6 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -6 }}
+          transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
+          className="inline-block whitespace-nowrap text-slate-500"
+        >
+          {current.prefix}
+          <span className="font-medium text-slate-800">{current.highlight}</span>
+        </motion.span>
+      </AnimatePresence>
+    </span>
+  );
+};
+
 export default function App() {
   // Demo Key Quota Defense State
   const [quotaExceeded, setQuotaExceeded] = useState(false);
 
-  // Firebase Auth & Favorites State
+  // Firebase Auth, Favorites & History State
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [favorites, setFavorites] = useState<FavoritePlaceRecord[]>(() => loadLocalFavorites());
   const [isLoadingFavorites, setIsLoadingFavorites] = useState(false);
+  const [history, setHistory] = useState<MeetupHistoryRecord[]>([]);
+  const [isLoadingHistory, setIsLoadingHistory] = useState(false);
   const [favoritesOpen, setFavoritesOpen] = useState(false);
+  const [drawerTab, setDrawerTab] = useState<'saved' | 'history'>('saved');
+  const activeHistoryIdRef = useRef<string | null>(null);
 
   // Planner State
   const [participants, setParticipants] = useState<ParticipantInput[]>(createDefaultParticipants);
@@ -163,15 +209,19 @@ export default function App() {
     return unsub;
   }, []);
 
-  // Load Firestore favorites when signed in
+  // Load Firestore favorites & meetup history when signed in
   useEffect(() => {
     if (!authReady) return;
     if (!user) {
       setFavorites(loadLocalFavorites());
+      setHistory([]);
+      activeHistoryIdRef.current = null;
       return;
     }
     let cancelled = false;
     setIsLoadingFavorites(true);
+    setIsLoadingHistory(true);
+
     fetchUserFavorites(user.uid)
       .then((items) => {
         if (!cancelled) setFavorites(items);
@@ -182,6 +232,18 @@ export default function App() {
       .finally(() => {
         if (!cancelled) setIsLoadingFavorites(false);
       });
+
+    fetchUserMeetupHistory(user.uid)
+      .then((items) => {
+        if (!cancelled) setHistory(items);
+      })
+      .catch((err) => {
+        console.error('Could not load meetup history:', err);
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingHistory(false);
+      });
+
     return () => {
       cancelled = true;
     };
@@ -230,7 +292,8 @@ export default function App() {
     async (
       overrideParticipants?: ParticipantInput[],
       overrideMode?: TravelMode,
-      scrollToResults = true
+      scrollToResults = true,
+      saveToHistory = true
     ) => {
       const sourceParticipants = overrideParticipants || participants;
       const modeToUse = overrideMode || defaultTravelMode;
@@ -281,6 +344,38 @@ export default function App() {
         if (bestArea) {
           lastPlacesKeyRef.current = `${bestArea.location.lat.toFixed(4)},${bestArea.location.lng.toFixed(4)}:all:${maxDistanceMeters}:${modeToUse}`;
           void loadRoutesForTarget(resolvedParticipants, bestArea.location, modeToUse);
+
+          // Automatically record search in signed-in user's Firestore history
+          if (saveToHistory && user && user.emailVerified) {
+            const historyPayload: SharedMeetupPayload = {
+              title: `Meet around ${bestArea.name}`,
+              travelMode: modeToUse,
+              participants: pinned.map((p) => ({
+                name: p.name,
+                label: p.formattedAddress || p.query,
+                lat: p.location!.lat,
+                lng: p.location!.lng,
+                color: p.color,
+              })),
+              areaName: bestArea.name,
+              midpointLat: bestArea.location.lat,
+              midpointLng: bestArea.location.lng,
+            };
+            createSharedMeetupPlan(user.uid, historyPayload)
+              .then((newId) => {
+                activeHistoryIdRef.current = newId;
+                const newRecord: MeetupHistoryRecord = {
+                  ...historyPayload,
+                  id: newId,
+                  ownerId: user.uid,
+                  createdAtMs: Date.now(),
+                };
+                setHistory((prev) => [newRecord, ...prev.filter((h) => h.id !== newId)].slice(0, 30));
+              })
+              .catch((err) => {
+                console.error('Could not save meetup to history:', err);
+              });
+          }
         }
 
         if (scrollToResults) {
@@ -298,7 +393,7 @@ export default function App() {
         setIsCalculating(false);
       }
     },
-    [participants, defaultTravelMode, maxDistanceMeters, loadRoutesForTarget]
+    [participants, defaultTravelMode, maxDistanceMeters, loadRoutesForTarget, user]
   );
 
   // Restore Shared Meetup Plan from URL (?plan=<firestoreId> or ?share=<encoded>)
@@ -424,6 +519,61 @@ export default function App() {
     setSelectedPlace(place);
     setCloudShareUrl('');
     void loadRoutesForTarget(participants, place.location, defaultTravelMode);
+
+    if (user && user.emailVerified && activeHistoryIdRef.current) {
+      const historyId = activeHistoryIdRef.current;
+      updateMeetupHistoryVenue(historyId, place)
+        .then(() => {
+          setHistory((prev) =>
+            prev.map((h) =>
+              h.id === historyId
+                ? {
+                    ...h,
+                    title: `Meet at ${place.name}`,
+                    selectedPlaceId: place.id,
+                    selectedPlaceName: place.name,
+                    selectedPlaceAddress: place.shortAddress || place.address,
+                    createdAtMs: Date.now(),
+                  }
+                : h
+            )
+          );
+        })
+        .catch((err) => {
+          console.error('Could not update venue in history:', err);
+        });
+    }
+  };
+
+  const handleOpenHistoryItem = (item: MeetupHistoryRecord) => {
+    if (!item.participants || item.participants.length < 2) return;
+    const hydrated: ParticipantInput[] = item.participants.map((pt, idx) => ({
+      id: `hist-${idx + 1}`,
+      name: pt.name || `Person ${idx + 1}`,
+      query: pt.label.split(',')[0] || pt.label,
+      formattedAddress: pt.label,
+      location: { lat: pt.lat, lng: pt.lng },
+      color: pt.color || PARTICIPANT_COLORS[idx % PARTICIPANT_COLORS.length],
+    }));
+    activeHistoryIdRef.current = item.id;
+    setFavoritesOpen(false);
+    setParticipants(hydrated);
+    setDefaultTravelMode(item.travelMode || 'DRIVE');
+    void runMidpointCalculation(hydrated, item.travelMode || 'DRIVE', true, false);
+  };
+
+  const handleDeleteHistoryItem = async (item: MeetupHistoryRecord) => {
+    setHistory((prev) => prev.filter((h) => h.id !== item.id));
+    if (activeHistoryIdRef.current === item.id) {
+      activeHistoryIdRef.current = null;
+    }
+    if (user) {
+      try {
+        await deleteMeetupHistoryItem(item.id);
+      } catch (err) {
+        console.error('Could not delete meetup history item:', err);
+      }
+    }
   };
 
   const handleCategoryChange = (cat: PlaceCategory) => {
@@ -594,46 +744,50 @@ export default function App() {
         )}
 
         {/* Strict 3-Zone Top Bar Contract */}
-        <header className="sticky top-0 z-30 bg-[#f7f8fc]/90 backdrop-blur-md border-b border-slate-200/70">
+        <header className="sticky top-0 z-30 bg-white/90 backdrop-blur-md border-b border-slate-200/75">
           <div className="max-w-7xl mx-auto px-5 sm:px-8 h-16 flex items-center justify-between gap-8">
-            {/* Zone 1: Single text element wordmark */}
+            {/* Zone 1: Clean Brand Wordmark */}
             <a
               href="#planner"
-              className="font-display text-xl font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-2 font-display text-lg font-bold tracking-tight text-slate-950 whitespace-nowrap shrink-0"
             >
-              Midway
+              <MidwayLogoMark className="w-5 h-5 text-slate-950" />
+              <span>Midway</span>
             </a>
 
             {/* Zone 2: Clean single-line navigation links */}
-            <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-slate-600">
+            <nav className="hidden md:flex items-center gap-8 text-sm font-medium text-slate-500">
               <a
                 href="#planner"
-                className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
+                className="hover:text-slate-950 transition-colors whitespace-nowrap shrink-0"
               >
                 Planner
               </a>
               <a
                 href="#map"
-                className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
+                className="hover:text-slate-950 transition-colors whitespace-nowrap shrink-0"
               >
                 Map
               </a>
               <a
                 href="#compare"
-                className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
+                className="hover:text-slate-950 transition-colors whitespace-nowrap shrink-0"
               >
                 Compare
               </a>
               <a
                 href="#places"
-                className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
+                className="hover:text-slate-950 transition-colors whitespace-nowrap shrink-0"
               >
                 Explore
               </a>
               <button
                 type="button"
-                onClick={() => setFavoritesOpen(true)}
-                className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5"
+                onClick={() => {
+                  setDrawerTab('saved');
+                  setFavoritesOpen(true);
+                }}
+                className="hover:text-slate-950 transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5"
               >
                 Saved
                 {favorites.length > 0 && (
@@ -642,6 +796,23 @@ export default function App() {
                   </span>
                 )}
               </button>
+              {user && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDrawerTab('history');
+                    setFavoritesOpen(true);
+                  }}
+                  className="hover:text-slate-950 transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5"
+                >
+                  History
+                  {history.length > 0 && (
+                    <span className="font-mono text-xs tabular-nums text-indigo-600">
+                      ({history.length})
+                    </span>
+                  )}
+                </button>
+              )}
             </nav>
 
             {/* Zone 3: 1 Primary Action */}
@@ -649,10 +820,13 @@ export default function App() {
               {user ? (
                 <button
                   type="button"
-                  onClick={() => setFavoritesOpen(true)}
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white border border-slate-200 text-xs font-semibold text-slate-800 hover:border-slate-300 transition-colors whitespace-nowrap shrink-0"
+                  onClick={() => {
+                    setDrawerTab('history');
+                    setFavoritesOpen(true);
+                  }}
+                  className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-white border border-slate-200 text-xs font-medium text-slate-800 hover:border-slate-300 transition-colors whitespace-nowrap shrink-0"
                 >
-                  <UserIcon className="w-3.5 h-3.5 text-indigo-600" />
+                  <UserIcon className="w-3.5 h-3.5 text-slate-500" />
                   <span className="max-w-[110px] truncate">
                     {user.displayName?.split(' ')[0] || 'Account'}
                   </span>
@@ -661,7 +835,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => void handleSignIn()}
-                  className="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-indigo-600 transition-colors whitespace-nowrap shrink-0"
+                  className="px-4 py-2 rounded-lg bg-slate-950 text-white text-xs font-medium hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
                 >
                   Sign in
                 </button>
@@ -671,34 +845,28 @@ export default function App() {
         </header>
 
         {/* Main Content */}
-        <main className="flex-1 max-w-7xl w-full mx-auto px-5 sm:px-8 py-10 sm:py-14 space-y-16">
-          {/* Hero & Multi-Friend Location Planner */}
+        <main className="flex-1 max-w-7xl w-full mx-auto px-5 sm:px-8 pt-10 pb-16 sm:pt-16 sm:pb-24 space-y-20">
+          {/* Hero & Multi-Friend Location Planner + Live Interactive Map */}
           <section id="planner" className="scroll-mt-24">
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-stretch">
               {/* Left Column: Headline + Interactive Location Form */}
-              <div className="lg:col-span-7 flex flex-col justify-between">
-                <div>
-                  <h1
-                    className="font-display font-bold tracking-tight text-slate-950 leading-[1.08]"
-                    style={{
-                      fontSize: 'clamp(2.25rem, 4vw, 3.6rem)',
-                      textWrap: 'balance',
-                    }}
-                  >
+              <div className="lg:col-span-6 flex flex-col justify-between">
+                <div className="max-w-xl">
+                  <h1 className="font-display font-bold tracking-[-0.03em] text-slate-950 leading-[1.06] text-[clamp(2.1rem,3.4vw,3.2rem)] text-balance">
                     Your plans. Our midpoint. One perfect meetup.
                   </h1>
-                  <p className="mt-4 text-base sm:text-lg text-slate-600 max-w-xl leading-relaxed">
+                  <p className="mt-4 text-base sm:text-[17px] text-slate-500 max-w-lg leading-relaxed">
                     Enter your locations. We&apos;ll find the perfect place for everyone to meet.
                   </p>
                 </div>
 
-                {/* Planner Form Card */}
+                {/* Architectural Planner Form Surface */}
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
                     void runMidpointCalculation();
                   }}
-                  className="mt-8 bg-white border border-slate-200/80 rounded-2xl p-6 sm:p-7 space-y-5"
+                  className="mt-9 bg-white border border-slate-200/90 rounded-2xl p-6 sm:p-8 shadow-[0_1px_2px_rgba(15,23,42,0.03),0_16px_40px_-16px_rgba(15,23,42,0.07)] space-y-6"
                 >
                   <div className="space-y-4">
                     {participants.map((p, idx) => (
@@ -715,19 +883,19 @@ export default function App() {
                   </div>
 
                   {/* Add Friend + Global Travel Preference */}
-                  <div className="pt-2 flex flex-wrap items-center justify-between gap-3">
+                  <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
                     <button
                       type="button"
                       onClick={handleAddParticipant}
                       disabled={participants.length >= 6}
-                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-600 hover:text-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
+                      className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-950 disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
                     >
-                      <Plus className="w-4 h-4" />
+                      <Plus className="w-3.5 h-3.5" />
                       Add another location
                       {participants.length >= 6 && ' (max 6)'}
                     </button>
 
-                    <div className="flex items-center gap-1 bg-slate-100/90 p-1 rounded-xl">
+                    <div className="flex items-center gap-0.5 bg-slate-100/80 p-1 rounded-lg">
                       {PRIMARY_TRAVEL_MODES.map(({ id, label, Icon }) => {
                         const active = defaultTravelMode === id;
                         return (
@@ -735,10 +903,10 @@ export default function App() {
                             key={id}
                             type="button"
                             onClick={() => handleGlobalTravelModeChange(id)}
-                            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                               active
-                                ? 'bg-white text-slate-900 shadow-xs'
-                                : 'text-slate-600 hover:text-slate-900'
+                                ? 'bg-white text-slate-950 shadow-xs'
+                                : 'text-slate-500 hover:text-slate-900'
                             }`}
                           >
                             <Icon className="w-3.5 h-3.5" />
@@ -752,21 +920,21 @@ export default function App() {
                   {plannerError && (
                     <div
                       role="alert"
-                      className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-4 py-3"
+                      className="text-xs text-rose-700 bg-rose-50/80 border border-rose-200 rounded-xl px-4 py-3"
                     >
                       {plannerError}
                     </div>
                   )}
 
                   {needsRecalc && hasResults && (
-                    <div className="text-xs text-indigo-800 bg-indigo-50 border border-indigo-200/80 rounded-xl px-4 py-2.5 flex items-center justify-between gap-3">
+                    <div className="text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 flex items-center justify-between gap-3">
                       <span>Locations or travel modes changed.</span>
                       <button
                         type="submit"
-                        className="inline-flex items-center gap-1 font-semibold text-indigo-700 hover:underline whitespace-nowrap"
+                        className="inline-flex items-center gap-1 font-semibold text-indigo-600 hover:text-indigo-700 whitespace-nowrap"
                       >
                         <RefreshCw className="w-3.5 h-3.5" />
-                        Recalculate now
+                        Recalculate
                       </button>
                     </div>
                   )}
@@ -775,7 +943,7 @@ export default function App() {
                   <button
                     type="submit"
                     disabled={isCalculating}
-                    className="w-full py-3.5 px-6 rounded-xl bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700 disabled:opacity-60 transition-colors flex items-center justify-center gap-2 whitespace-nowrap"
+                    className="w-full py-3.5 px-6 rounded-xl bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700 disabled:opacity-60 transition-colors flex items-center justify-center gap-2 whitespace-nowrap shadow-xs"
                   >
                     {isCalculating ? (
                       <>
@@ -792,73 +960,8 @@ export default function App() {
                 </form>
               </div>
 
-              {/* Right Column: Editorial Hero Visual (balanced stretch height) */}
-              <div className="lg:col-span-5 flex flex-col">
-                <div className="relative flex-1 min-h-[320px] rounded-2xl overflow-hidden border border-slate-200/80 bg-slate-100">
-                  {!heroImgFailed ? (
-                    <img
-                      src={HERO_IMAGE_PATH}
-                      alt="Friends meeting at a bright modern courtyard cafe"
-                      referrerPolicy="no-referrer"
-                      onError={() => setHeroImgFailed(true)}
-                      className="w-full h-full object-cover"
-                    />
-                  ) : (
-                    <div className="w-full h-full bg-gradient-to-br from-indigo-100 via-sky-50 to-slate-100" />
-                  )}
-
-                  <div className="absolute inset-0 bg-gradient-to-t from-slate-950/85 via-slate-950/30 to-transparent flex flex-col justify-end p-6 sm:p-7 text-white">
-                    <div className="text-xs font-medium text-indigo-200">
-                      How Midway calculates fairness
-                    </div>
-                    <p className="mt-1.5 font-display text-xl font-semibold leading-snug">
-                      Real travel times, not just a dot between two pins.
-                    </p>
-                    <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-200">
-                      <span>Live road &amp; transit routing</span>
-                      <span aria-hidden="true">·</span>
-                      <span>Balanced commute gaps</span>
-                      <span aria-hidden="true">·</span>
-                      <span>Verified nearby venues</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </section>
-
-          {/* Interactive Map + Comparison + Places (Displayed once calculated) */}
-          {hasResults && activeArea && (
-            <motion.div
-              ref={resultsRef}
-              initial={{ opacity: 0, y: 12 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.28 }}
-              className="space-y-16"
-            >
-              {/* Interactive Map Section */}
-              <section id="map" className="scroll-mt-24">
-                <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 mb-5">
-                  <div>
-                    <div className="text-xs font-semibold text-indigo-600">
-                      {activeArea.isFairest ? 'Fairest meeting area' : 'Selected alternative area'}
-                    </div>
-                    <h2 className="mt-0.5 font-display text-2xl sm:text-3xl font-semibold tracking-tight text-slate-900">
-                      {selectedPlace ? `${selectedPlace.name} · ${activeArea.name}` : activeArea.name}
-                    </h2>
-                  </div>
-                  <div className="flex items-center gap-4 text-xs text-slate-600">
-                    <button
-                      type="button"
-                      onClick={() => setFavoritesOpen(true)}
-                      className="inline-flex items-center gap-1.5 font-medium text-slate-700 hover:text-indigo-600 transition-colors whitespace-nowrap"
-                    >
-                      <Heart className="w-3.5 h-3.5" />
-                      Saved spots ({favorites.length})
-                    </button>
-                  </div>
-                </div>
-
+              {/* Right Column: Live Interactive Map */}
+              <div id="map" className="lg:col-span-6 flex flex-col scroll-mt-24">
                 <InteractiveMidwayMap
                   participants={participants}
                   activeArea={activeArea}
@@ -869,7 +972,59 @@ export default function App() {
                   isLoadingRoutes={isLoadingRoutes}
                   onSelectPlace={handleSelectPlace}
                 />
-              </section>
+              </div>
+            </div>
+
+            {/* Quiet Editorial Overview Strip (Pre-calculation landing context) */}
+            {!hasResults && (
+              <div className="mt-16 pt-10 border-t border-slate-200/80 grid grid-cols-1 md:grid-cols-3 gap-8 lg:gap-12">
+                <div>
+                  <div className="font-mono text-xs text-slate-400 tabular-nums">01</div>
+                  <h2 className="mt-2 font-display text-base font-semibold text-slate-950">
+                    Fair travel times
+                  </h2>
+                  <p className="mt-1.5 text-sm text-slate-500 leading-relaxed">
+                    Compares real road and public transport times for every participant so no one takes an unfair detour.
+                  </p>
+                </div>
+                <div>
+                  <div className="font-mono text-xs text-slate-400 tabular-nums">02</div>
+                  <h2 className="mt-2 font-display text-base font-semibold text-slate-950">
+                    Practical meeting hubs
+                  </h2>
+                  <p className="mt-1.5 text-sm text-slate-500 leading-relaxed">
+                    Ranks accessible neighborhoods and transit-connected areas instead of dropping a pin on an empty midpoint.
+                  </p>
+                </div>
+                <div>
+                  <div className="font-mono text-xs text-slate-400 tabular-nums">03</div>
+                  <h2 className="mt-2 font-display text-base font-semibold text-slate-950">
+                    Curated nearby places
+                  </h2>
+                  <p className="mt-1.5 text-sm text-slate-500 leading-relaxed">
+                    Explore top-rated restaurants, sports turfs, cafes, and hangout spots around the hub and share in one tap.
+                  </p>
+                </div>
+              </div>
+            )}
+          </section>
+
+          {/* Selected Meetup Venue + Comparison + Places (Displayed directly below the map once calculated) */}
+          {hasResults && activeArea && (
+            <motion.div
+              ref={resultsRef}
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.28 }}
+              className="space-y-16"
+            >
+              {/* Selected Meetup Venue & Direct Google Maps Location Sharing */}
+              <MeetupShareCard
+                area={activeArea}
+                selectedPlace={selectedPlace}
+                participants={participants}
+                routes={routes}
+              />
 
               {/* Compare Travel Convenience Section */}
               <TravelComparisonSection
@@ -904,61 +1059,64 @@ export default function App() {
                   )
                 }
               />
-
-              {/* Shareable Meetup Plan & WhatsApp Invite */}
-              <MeetupShareCard
-                area={activeArea}
-                selectedPlace={selectedPlace}
-                participants={participants}
-                routes={routes}
-                shareLink={activeShareLink}
-                isGeneratingLink={isGeneratingLink}
-                onGenerateShareLink={handleGenerateShareLink}
-              />
             </motion.div>
           )}
+
+          {/* Non-intrusive below-the-fold Google AdSense slot */}
+          <GoogleAdBanner />
         </main>
 
         {/* Quiet Footer */}
-        <footer className="border-t border-slate-200/70 bg-white/60 mt-12">
-          <div className="max-w-7xl mx-auto px-5 sm:px-8 py-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500">
-            <div className="font-display font-semibold text-slate-800">
-              Midway – Meet in the Middle
+        <footer className="border-t border-slate-200/80 bg-white mt-auto">
+          <div className="max-w-7xl mx-auto px-5 sm:px-8 py-7 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500">
+            <div className="flex flex-wrap items-center justify-center sm:justify-start gap-x-3 gap-y-1">
+              <div className="inline-flex items-center gap-2 font-display font-semibold text-slate-900">
+                <MidwayLogoMark className="w-4 h-4 text-slate-900" />
+                <span>Midway</span>
+              </div>
+              <span className="text-slate-300" aria-hidden="true">·</span>
+              <FooterCreditLoop />
             </div>
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-              <span>Maps, Places &amp; Routes powered by Google Maps Platform</span>
+              <span>Powered by Google Maps Platform</span>
               <span aria-hidden="true">·</span>
               <a
                 href="https://maps.google.com/help/terms_maps/?utm_campaign=gmp_mcp_codeassist_v1_aistudio"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="hover:text-slate-900 underline"
+                className="hover:text-slate-900 transition-colors"
               >
-                Google Maps Terms
+                Terms
               </a>
               <span aria-hidden="true">·</span>
               <a
                 href="https://policies.google.com/privacy?utm_campaign=gmp_mcp_codeassist_v1_aistudio"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="hover:text-slate-900 underline"
+                className="hover:text-slate-900 transition-colors"
               >
-                Privacy Policy
+                Privacy
               </a>
             </div>
           </div>
         </footer>
 
-        {/* Saved Favorites Drawer */}
+        {/* Saved Favorites & History Drawer */}
         <SavedFavoritesDrawer
           open={favoritesOpen}
+          activeTab={drawerTab}
+          onTabChange={setDrawerTab}
           user={user}
           favorites={favorites}
           isLoading={isLoadingFavorites}
+          history={history}
+          isLoadingHistory={isLoadingHistory}
           onClose={() => setFavoritesOpen(false)}
           onSignIn={() => void handleSignIn()}
           onSignOut={() => void handleSignOut()}
           onRemoveFavorite={(fav) => void handleRemoveFavoriteRecord(fav)}
+          onOpenHistoryItem={handleOpenHistoryItem}
+          onDeleteHistoryItem={(item) => void handleDeleteHistoryItem(item)}
         />
       </div>
     </APIProvider>

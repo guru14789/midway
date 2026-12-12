@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { useMapsLibrary } from '@vis.gl/react-google-maps';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Check,
@@ -19,6 +20,7 @@ import {
   Ticket,
 } from 'lucide-react';
 import { formatDistance } from '../services/mapsApi';
+import { CategorySponsoredAdCard } from './GoogleAdBanner';
 import type {
   BudgetFilter,
   PlaceCategory,
@@ -70,11 +72,11 @@ const DISTANCE_OPTIONS = [
 ];
 
 const CATEGORY_SUBTYPES_HINT: Record<PlaceCategory, string> = {
-  all: 'Most rated restaurants, cafes, turfs, fun spots, parks, and activities near your midpoint.',
-  food: 'Most rated restaurants, cafes, bakeries, and dessert spots ranked by ratings and reviews.',
-  entertainment: 'Sports turfs, box cricket & football arenas, bowling, gaming zones, cinemas, and most rated fun places.',
-  hangout: 'Parks, beaches, shopping malls, rooftop cafes, and scenic plazas.',
-  activities: 'Sports complexes, museums, galleries, adventure spots, and unique experiences.',
+  all: 'Only showing spots rated above 4.0★ — top restaurants, cafes, turfs, fun venues, parks, and activities.',
+  food: 'Only showing Food & Drinks rated above 4.0★ — top restaurants, cafes, bakeries, and dessert spots.',
+  entertainment: 'Only showing Games & Entertainment rated above 4.0★ — sports turfs, gaming zones, bowling, and cinemas.',
+  hangout: 'Only showing Hangout Spots rated above 4.0★ — parks, beaches, malls, rooftop cafes, and plazas.',
+  activities: 'Only showing Activities rated above 4.0★ — sports complexes, museums, galleries, and adventures.',
 };
 
 type SubFilter = 'all' | 'restaurants' | 'cafes' | 'turfs' | 'fun';
@@ -97,8 +99,112 @@ function isRestaurantMatch(place: PlaceRecommendation): boolean {
   return hay.includes('restaurant');
 }
 
+let sharedPlacesServiceDiv: HTMLDivElement | null = null;
+function getHiddenPlacesDiv(): HTMLDivElement {
+  if (!sharedPlacesServiceDiv) {
+    sharedPlacesServiceDiv = document.createElement('div');
+  }
+  return sharedPlacesServiceDiv;
+}
+
 function PlacePhoto({ place }: { place: PlaceRecommendation }) {
-  const [failed, setFailed] = useState(false);
+  const placesLib = useMapsLibrary('places');
+  const proxyUrl = place.photoName
+    ? `/api/maps/photo?name=${encodeURIComponent(place.photoName)}&w=640&h=440`
+    : null;
+
+  const [imgSrc, setImgSrc] = useState<string | null>(proxyUrl);
+  const [stage, setStage] = useState<'proxy' | 'legacy_js' | 'new_js' | 'failed'>(
+    proxyUrl ? 'proxy' : 'legacy_js'
+  );
+
+  useEffect(() => {
+    setImgSrc(proxyUrl);
+    setStage(proxyUrl ? 'proxy' : 'legacy_js');
+  }, [place.id, proxyUrl]);
+
+  const fetchLegacyJsPhoto = () => {
+    const PlacesServiceCtor = (placesLib as unknown as {
+      PlacesService?: new (el: HTMLDivElement) => {
+        getDetails: (
+          req: { placeId: string; fields: string[] },
+          cb: (
+            result: {
+              photos?: Array<{ getUrl: (opts: { maxWidth?: number; maxHeight?: number }) => string }>;
+            } | null,
+            status: string
+          ) => void
+        ) => void;
+      };
+    })?.PlacesService;
+
+    if (!PlacesServiceCtor || !place.id) {
+      setStage('new_js');
+      return;
+    }
+
+    try {
+      const svc = new PlacesServiceCtor(getHiddenPlacesDiv());
+      svc.getDetails({ placeId: place.id, fields: ['photos'] }, (res, status) => {
+        if (status === 'OK' && res?.photos?.[0]) {
+          const uri = res.photos[0].getUrl({ maxWidth: 640, maxHeight: 440 });
+          if (uri) {
+            setImgSrc(uri);
+            return;
+          }
+        }
+        setStage('new_js');
+      });
+    } catch {
+      setStage('new_js');
+    }
+  };
+
+  const fetchNewJsPhoto = async () => {
+    try {
+      const PlaceCtor = (placesLib as unknown as {
+        Place?: new (opts: { id: string }) => {
+          fetchFields: (opts: { fields: string[] }) => Promise<void>;
+          photos?: Array<{ getURI: (opts: { maxWidth?: number; maxHeight?: number }) => string }>;
+        };
+      })?.Place;
+
+      if (PlaceCtor && place.id) {
+        const p = new PlaceCtor({ id: place.id });
+        await p.fetchFields({ fields: ['photos'] });
+        const uri = p.photos?.[0]?.getURI({ maxWidth: 640, maxHeight: 440 });
+        if (uri) {
+          setImgSrc(uri);
+          return;
+        }
+      }
+    } catch {
+      // Fall through to clean category card
+    }
+    setStage('failed');
+  };
+
+  useEffect(() => {
+    if (!placesLib) return;
+    if (stage === 'legacy_js') {
+      fetchLegacyJsPhoto();
+    } else if (stage === 'new_js') {
+      void fetchNewJsPhoto();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stage, placesLib, place.id]);
+
+  const handleImageError = () => {
+    if (stage === 'proxy') {
+      setImgSrc(null);
+      setStage('legacy_js');
+    } else if (stage === 'legacy_js') {
+      setImgSrc(null);
+      setStage('new_js');
+    } else {
+      setStage('failed');
+    }
+  };
 
   const CategoryIcon =
     place.category === 'food'
@@ -109,7 +215,7 @@ function PlacePhoto({ place }: { place: PlaceRecommendation }) {
           ? Trees
           : Ticket;
 
-  if (!place.photoName || failed) {
+  if (stage === 'failed' || !imgSrc) {
     return (
       <div className="w-full h-full bg-gradient-to-br from-slate-100 via-indigo-50/60 to-slate-100 flex flex-col items-center justify-center p-4 text-center">
         <CategoryIcon className="w-7 h-7 text-indigo-400 mb-2" />
@@ -121,13 +227,13 @@ function PlacePhoto({ place }: { place: PlaceRecommendation }) {
   }
 
   return (
-    <div className="relative w-full h-full">
+    <div className="relative w-full h-full bg-slate-100">
       <img
-        src={`/api/maps/photo?name=${encodeURIComponent(place.photoName)}&w=640&h=440`}
+        src={imgSrc}
         alt={place.name}
         loading="lazy"
         referrerPolicy="no-referrer"
-        onError={() => setFailed(true)}
+        onError={handleImageError}
         className="w-full h-full object-cover"
       />
       {place.photoAttributions.length > 0 && (
@@ -173,6 +279,7 @@ export const PlaceExplorerSection: React.FC<PlaceExplorerSectionProps> = ({
 
   const filteredPlaces = useMemo(() => {
     return places.filter((p) => {
+      if (p.rating === null || p.rating <= 4) return false;
       if (p.distanceFromMidpointMeters > maxDistanceMeters) return false;
       if (openNowOnly && p.openNow !== true) return false;
       if (budgetFilter !== 'any') {
@@ -485,162 +592,187 @@ export const PlaceExplorerSection: React.FC<PlaceExplorerSectionProps> = ({
             const hoursExpanded = expandedHoursId === place.id;
 
             return (
-              <article
-                key={place.id}
-                className={`bg-white rounded-2xl border overflow-hidden flex flex-col justify-between transition-all ${
-                  isSelected
-                    ? 'border-indigo-600 ring-2 ring-indigo-600/15'
-                    : 'border-slate-200/80 hover:border-slate-300'
-                }`}
-              >
-                <div>
-                  {/* Photo Header (4:3 aspect) */}
-                  <div className="relative aspect-[4/3] w-full bg-slate-100 overflow-hidden">
-                    <PlacePhoto place={place} />
-                    <div className="absolute top-3 left-3 w-7 h-7 rounded-full bg-slate-900/85 text-white font-mono text-xs font-semibold tabular-nums flex items-center justify-center">
-                      {idx + 1}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => onToggleFavorite(place)}
-                      aria-label={isFav ? `Remove ${place.name} from favorites` : `Save ${place.name} to favorites`}
-                      className={`absolute top-3 right-3 w-9 h-9 rounded-full flex items-center justify-center transition-colors ${
-                        isFav
-                          ? 'bg-rose-600 text-white'
-                          : 'bg-white/90 text-slate-700 hover:bg-white hover:text-rose-600'
-                      }`}
-                    >
-                      <Heart className={`w-4 h-4 ${isFav ? 'fill-current' : ''}`} />
-                    </button>
-                  </div>
-
-                  {/* Card Body (Zero-Pill Metadata) */}
-                  <div className="p-5">
-                    <h3 className="font-display text-lg font-semibold text-slate-900 leading-snug line-clamp-1">
-                      {place.name}
-                    </h3>
-
-                    {/* Clean Unboxed Metadata Row */}
-                    <div className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-slate-600">
-                      <span className="capitalize">{place.primaryTypeLabel}</span>
-                      {place.rating !== null && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="inline-flex items-center gap-0.5 font-mono tabular-nums font-medium text-slate-900">
-                            <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
-                            {place.rating.toFixed(1)}
-                            {place.userRatingCount !== null && (
-                              <span className="text-slate-400 font-normal ml-0.5">
-                                ({place.userRatingCount.toLocaleString()})
-                              </span>
-                            )}
-                          </span>
-                        </>
-                      )}
-                      {place.priceDisplay && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="font-medium text-slate-700">{place.priceDisplay}</span>
-                        </>
-                      )}
-                      {place.openNow !== null && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span
-                            className={
-                              place.openNow
-                                ? 'text-emerald-700 font-medium'
-                                : 'text-rose-600 font-medium'
-                            }
-                          >
-                            {place.openNow ? 'Open now' : 'Closed'}
-                          </span>
-                        </>
-                      )}
+              <React.Fragment key={place.id}>
+                <article
+                  className={`bg-white rounded-2xl border overflow-hidden flex flex-col justify-between transition-all ${
+                    isSelected
+                      ? 'border-indigo-600 ring-2 ring-indigo-600/15'
+                      : 'border-slate-200/80 hover:border-slate-300'
+                  }`}
+                >
+                  <div>
+                    {/* Photo Header (4:3 aspect) */}
+                    <div className="relative aspect-[4/3] w-full bg-slate-100 overflow-hidden">
+                      <PlacePhoto place={place} />
+                      <div className="absolute top-3 left-3 w-7 h-7 rounded-full bg-slate-900/85 text-white font-mono text-xs font-semibold tabular-nums flex items-center justify-center">
+                        {idx + 1}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onToggleFavorite(place)}
+                        aria-label={isFav ? `Remove ${place.name} from favorites` : `Save ${place.name} to favorites`}
+                        className={`absolute top-3 right-3 w-9 h-9 rounded-full flex items-center justify-center transition-colors ${
+                          isFav
+                            ? 'bg-rose-600 text-white'
+                            : 'bg-white/90 text-slate-700 hover:bg-white hover:text-rose-600'
+                        }`}
+                      >
+                        <Heart className={`w-4 h-4 ${isFav ? 'fill-current' : ''}`} />
+                      </button>
                     </div>
 
-                    {/* Address + Distance */}
-                    <p className="mt-2.5 text-xs text-slate-500 flex items-start gap-1.5 line-clamp-2">
-                      <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
-                      <span>{place.shortAddress || place.address}</span>
-                    </p>
+                    {/* Card Body (Zero-Pill Metadata) */}
+                    <div className="p-5">
+                      <h3 className="font-display text-lg font-semibold text-slate-900 leading-snug line-clamp-1">
+                        {place.name}
+                      </h3>
 
-                    <div className="mt-2 text-xs text-slate-600 font-mono tabular-nums">
-                      {formatDistance(place.distanceFromMidpointMeters)} from midpoint · ~
-                      {place.estimatedMinutesFromMidpoint} min ({TRAVEL_MODE_LABELS[travelMode].toLowerCase()})
-                    </div>
-
-                    {/* Expandable Opening Hours */}
-                    {place.weekdayDescriptions.length > 0 && (
-                      <div className="mt-3">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setExpandedHoursId(hoursExpanded ? null : place.id)
-                          }
-                          className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-indigo-600 transition-colors"
-                        >
-                          <Clock className="w-3.5 h-3.5" />
-                          <span>Opening hours</span>
-                          {hoursExpanded ? (
-                            <ChevronUp className="w-3.5 h-3.5" />
-                          ) : (
-                            <ChevronDown className="w-3.5 h-3.5" />
-                          )}
-                        </button>
-                        {hoursExpanded && (
-                          <ul className="mt-2 space-y-1 text-[11px] text-slate-500 bg-slate-50 rounded-xl p-3 font-mono tabular-nums">
-                            {place.weekdayDescriptions.map((line) => (
-                              <li key={line}>{line}</li>
-                            ))}
-                          </ul>
+                      {/* Clean Unboxed Metadata Row */}
+                      <div className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-slate-600">
+                        <span className="capitalize">{place.primaryTypeLabel}</span>
+                        {place.rating !== null && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="inline-flex items-center gap-0.5 font-mono tabular-nums font-medium text-slate-900">
+                              <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
+                              {place.rating.toFixed(1)}
+                              {place.userRatingCount !== null && (
+                                <span className="text-slate-400 font-normal ml-0.5">
+                                  ({place.userRatingCount.toLocaleString()})
+                                </span>
+                              )}
+                            </span>
+                          </>
+                        )}
+                        {place.priceDisplay && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-medium text-slate-700">{place.priceDisplay}</span>
+                          </>
+                        )}
+                        {place.openNow !== null && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span
+                              className={
+                                place.openNow
+                                  ? 'text-emerald-700 font-medium'
+                                  : 'text-rose-600 font-medium'
+                              }
+                            >
+                              {place.openNow ? 'Open now' : 'Closed'}
+                            </span>
+                          </>
                         )}
                       </div>
-                    )}
+
+                      {/* Address + Distance */}
+                      <p className="mt-2.5 text-xs text-slate-500 flex items-start gap-1.5 line-clamp-2">
+                        <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
+                        <span>{place.shortAddress || place.address}</span>
+                      </p>
+
+                      <div className="mt-2 text-xs text-slate-600 font-mono tabular-nums">
+                        {formatDistance(place.distanceFromMidpointMeters)} from midpoint · ~
+                        {place.estimatedMinutesFromMidpoint} min ({TRAVEL_MODE_LABELS[travelMode].toLowerCase()})
+                      </div>
+
+                      {/* Expandable Opening Hours */}
+                      {place.weekdayDescriptions.length > 0 && (
+                        <div className="mt-3">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedHoursId(hoursExpanded ? null : place.id)
+                            }
+                            className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-indigo-600 transition-colors"
+                          >
+                            <Clock className="w-3.5 h-3.5" />
+                            <span>Opening hours</span>
+                            {hoursExpanded ? (
+                              <ChevronUp className="w-3.5 h-3.5" />
+                            ) : (
+                              <ChevronDown className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                          {hoursExpanded && (
+                            <ul className="mt-2 space-y-1 text-[11px] text-slate-500 bg-slate-50 rounded-xl p-3 font-mono tabular-nums">
+                              {place.weekdayDescriptions.map((line) => (
+                                <li key={line}>{line}</li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+                      )}
+                    </div>
                   </div>
-                </div>
 
-                {/* Card Action Footer */}
-                <div className="px-5 py-3.5 border-t border-slate-100 flex items-center justify-between gap-2">
-                  <button
-                    type="button"
-                    onClick={() => onSelectPlace(place)}
-                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                      isSelected
-                        ? 'bg-indigo-600 text-white'
-                        : 'bg-slate-900 text-white hover:bg-indigo-600'
-                    }`}
-                  >
-                    {isSelected && <Check className="w-3.5 h-3.5" />}
-                    {isSelected ? 'Selected' : 'Meet here'}
-                  </button>
-
-                  <div className="flex items-center gap-3 text-xs font-medium">
-                    <a
-                      href={place.directionsUri}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 text-slate-600 hover:text-indigo-600 transition-colors whitespace-nowrap"
+                  {/* Card Action Footer */}
+                  <div className="px-5 py-3.5 border-t border-slate-100 flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSelectPlace(place);
+                        window.setTimeout(() => {
+                          document.getElementById('share-route')?.scrollIntoView({
+                            behavior: 'smooth',
+                            block: 'start',
+                          });
+                        }, 60);
+                      }}
+                      className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                        isSelected
+                          ? 'bg-indigo-600 text-white'
+                          : 'bg-slate-900 text-white hover:bg-indigo-600'
+                      }`}
                     >
-                      Directions
-                      <ExternalLink className="w-3.5 h-3.5" />
-                    </a>
-                    {place.websiteUri && (
+                      {isSelected && <Check className="w-3.5 h-3.5" />}
+                      {isSelected ? 'Selected' : 'Meet here'}
+                    </button>
+
+                    <div className="flex items-center gap-3 text-xs font-medium">
                       <a
-                        href={place.websiteUri}
+                        href={place.directionsUri}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="inline-flex items-center gap-1 text-slate-600 hover:text-indigo-600 transition-colors whitespace-nowrap"
                       >
-                        <Globe className="w-3.5 h-3.5" />
-                        Site
+                        Directions
+                        <ExternalLink className="w-3.5 h-3.5" />
                       </a>
-                    )}
+                      {place.websiteUri && (
+                        <a
+                          href={place.websiteUri}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-slate-600 hover:text-indigo-600 transition-colors whitespace-nowrap"
+                        >
+                          <Globe className="w-3.5 h-3.5" />
+                          Site
+                        </a>
+                      )}
+                    </div>
                   </div>
-                </div>
-              </article>
+                </article>
+
+                {/* Non-intrusive category-targeted sponsored placement after top 3 organic places */}
+                {idx === 2 && (
+                  <CategorySponsoredAdCard
+                    key={`sponsored-${activeCategory}`}
+                    category={activeCategory}
+                    areaName={areaName}
+                  />
+                )}
+              </React.Fragment>
             );
           })}
+          {filteredPlaces.length > 0 && filteredPlaces.length < 3 && (
+            <CategorySponsoredAdCard
+              key={`sponsored-tail-${activeCategory}`}
+              category={activeCategory}
+              areaName={areaName}
+            />
+          )}
         </div>
       )}
     </section>

@@ -127,6 +127,12 @@ export interface SharedMeetupPayload {
   selectedPlaceAddress?: string;
 }
 
+export interface MeetupHistoryRecord extends SharedMeetupPayload {
+  id: string;
+  ownerId: string;
+  createdAtMs: number;
+}
+
 export const PARTICIPANT_COLORS = [
   '#4F46E5', // Electric Indigo
   '#E11D48', // Coral Rose
