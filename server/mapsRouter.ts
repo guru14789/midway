@@ -6,6 +6,17 @@ const SOLUTION_ID = 'gmp_mcp_codeassist_v1_aistudio';
 const PHOTO_URI_CACHE = new Map<string, { uri: string; expiresAt: number }>();
 const PHOTO_CACHE_TTL_MS = 20 * 60 * 1000;
 
+interface CachedGeocodeResult {
+  lat: number;
+  lng: number;
+  formattedAddress: string;
+  shortName: string;
+  placeId: string;
+  expiresAt: number;
+}
+const GEOCODE_CACHE = new Map<string, CachedGeocodeResult>();
+const GEOCODE_CACHE_TTL_MS = 10 * 60 * 1000;
+
 function getMapsApiKey(): string {
   return process.env.GOOGLE_MAPS_API_KEY || process.env.VITE_GOOGLE_MAPS_API_KEY || '';
 }
@@ -670,16 +681,32 @@ export function createMapsRouter(): express.Router {
 
     try {
       let url = '';
+      let cacheKey = '';
       if (typeof lat === 'number' && typeof lng === 'number') {
         if (!isValidLatLng(lat, lng)) {
           res.status(400).json({ error: 'Invalid latitude/longitude coordinates.' });
           return;
         }
+        cacheKey = `latlng:${lat.toFixed(4)},${lng.toFixed(4)}`;
         url = `https://maps.googleapis.com/maps/api/geocode/json?latlng=${lat},${lng}&key=${encodeURIComponent(apiKey)}`;
       } else if (typeof address === 'string' && address.trim().length > 0 && address.trim().length <= 300) {
+        const normalizedAddr = address.trim().toLowerCase();
+        cacheKey = `addr:${normalizedAddr}`;
         url = `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(address.trim())}&key=${encodeURIComponent(apiKey)}`;
       } else {
         res.status(400).json({ error: 'Provide either a valid address string or lat/lng coordinates.' });
+        return;
+      }
+
+      const cached = GEOCODE_CACHE.get(cacheKey);
+      if (cached && cached.expiresAt > Date.now()) {
+        res.json({
+          lat: cached.lat,
+          lng: cached.lng,
+          formattedAddress: cached.formattedAddress,
+          shortName: cached.shortName,
+          placeId: cached.placeId,
+        });
         return;
       }
 
@@ -722,13 +749,24 @@ export function createMapsRouter(): express.Router {
         best.formatted_address?.split(',')[0] ||
         'Selected Location';
 
-      res.json({
+      const payload = {
         lat: loc.lat,
         lng: loc.lng,
         formattedAddress: best.formatted_address || shortName,
         shortName,
         placeId: best.place_id || '',
+      };
+
+      if (GEOCODE_CACHE.size > 200) {
+        const oldest = GEOCODE_CACHE.keys().next().value;
+        if (oldest !== undefined) GEOCODE_CACHE.delete(oldest);
+      }
+      GEOCODE_CACHE.set(cacheKey, {
+        ...payload,
+        expiresAt: Date.now() + GEOCODE_CACHE_TTL_MS,
       });
+
+      res.json(payload);
     } catch (err) {
       console.error('Geocode proxy error:', err);
       res.status(502).json({ error: 'Unable to reach Geocoding service.' });

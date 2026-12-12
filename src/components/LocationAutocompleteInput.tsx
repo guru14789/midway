@@ -47,11 +47,9 @@ export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps>
   const [isResolving, setIsResolving] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
 
-  const shouldFetch = isFocused && !participant.location && participant.query.trim().length >= 2;
-  const { suggestions, isLoading, error, retry, resetSession } = useAutocompleteSuggestions(
-    participant.query,
-    shouldFetch
-  );
+  const shouldFetch = isFocused && !participant.location && participant.query.trim().length >= 3;
+  const { suggestions, isLoading, error, isRateLimited, retry, resetSession } =
+    useAutocompleteSuggestions(participant.query, shouldFetch);
 
   // Close dropdown on outside click
   useEffect(() => {
@@ -348,15 +346,35 @@ export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps>
             className="absolute z-30 left-0 right-0 mt-1.5 bg-white border border-slate-200 rounded-xl shadow-lg overflow-hidden origin-top"
           >
             {error ? (
-              <div className="p-3 text-xs text-slate-600 flex items-center justify-between gap-2">
-                <span>Suggestions temporarily unavailable.</span>
-                <button
-                  type="button"
-                  onClick={retry}
-                  className="text-indigo-600 font-medium hover:underline whitespace-nowrap shrink-0"
-                >
-                  Retry
-                </button>
+              <div className="p-3 text-xs text-slate-600 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span>
+                    {isRateLimited
+                      ? 'Live suggestions are temporarily rate-limited.'
+                      : 'Suggestions temporarily unavailable.'}
+                  </span>
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={retry}
+                    className="text-slate-500 font-medium hover:text-slate-900 whitespace-nowrap shrink-0"
+                  >
+                    Retry
+                  </button>
+                </div>
+                {participant.query.trim().length >= 2 && (
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => void handleManualGeocode()}
+                    className="w-full text-left px-3 py-2 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-medium transition-colors flex items-center gap-2"
+                  >
+                    <MapPin className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">
+                      Search &ldquo;{participant.query.trim()}&rdquo; directly
+                    </span>
+                  </button>
+                )}
               </div>
             ) : (
               <ul className="divide-y divide-slate-100 max-h-60 overflow-y-auto" role="listbox">
