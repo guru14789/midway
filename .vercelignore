@@ -1,0 +1,13 @@
+node_modules
+dist
+build
+coverage
+.git
+.vercel
+.gmp_cache
+.env
+.env.*
+!.env.example
+security_spec.md
+*.log
+.DS_Store

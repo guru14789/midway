@@ -35,6 +35,59 @@
   font-variant-numeric: tabular-nums;
 }
 
+@keyframes midway-glow-halo {
+  0%, 100% {
+    opacity: 0.16;
+  }
+  50% {
+    opacity: 0.8;
+  }
+}
+
+@keyframes midway-glow-bloom {
+  0%, 100% {
+    opacity: 0.08;
+  }
+  50% {
+    opacity: 0.68;
+  }
+}
+
+@keyframes midway-mark-bright {
+  0%, 100% {
+    filter: brightness(1);
+  }
+  50% {
+    filter: brightness(1.18);
+  }
+}
+
+.midway-loader-backdrop {
+  background-color: #0e1126;
+}
+
+.midway-loader-halo {
+  background: radial-gradient(
+    circle at 50% 50%,
+    rgba(129, 140, 248, 0.36) 0%,
+    rgba(99, 102, 241, 0.14) 36%,
+    rgba(14, 17, 38, 0) 70%
+  );
+  will-change: opacity;
+  animation: midway-glow-halo 2s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+
+.midway-loader-bloom {
+  filter: blur(11px);
+  will-change: opacity;
+  animation: midway-glow-bloom 2s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+
+.midway-loader-mark {
+  will-change: filter;
+  animation: midway-mark-bright 2s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

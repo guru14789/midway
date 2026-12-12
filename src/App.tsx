@@ -19,6 +19,7 @@ import { InteractiveMidwayMap } from './components/InteractiveMidwayMap';
 import { TravelComparisonSection } from './components/TravelComparisonSection';
 import { PlaceExplorerSection } from './components/PlaceExplorerSection';
 import { MeetupShareCard, SavedFavoritesDrawer } from './components/ShareAndFavoritesBar';
+import { FirstVisitLoader } from './components/FirstVisitLoader';
 import {
   auth,
   createSharedMeetupPlan,
@@ -572,6 +573,7 @@ export default function App() {
 
   return (
     <APIProvider apiKey={MAPS_API_KEY} libraries={['places', 'marker', 'geometry', 'core']}>
+      <FirstVisitLoader />
       <div className="min-h-screen midway-canvas text-slate-900 flex flex-col">
         {/* Tier-1 & Tier-2 Google Maps Platform Demo Key Quota Banner */}
         {quotaExceeded && (

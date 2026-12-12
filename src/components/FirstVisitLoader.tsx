@@ -1,0 +1,117 @@
+import React, { useEffect, useState } from 'react';
+
+const FIRST_VISIT_STORAGE_KEY = 'midway_first_visit_loader_seen_v1';
+const DISPLAY_DURATION_MS = 2200;
+const FADE_DURATION_MS = 450;
+
+let fallbackVisitedInMemory = false;
+
+function hasVisitedBefore(): boolean {
+  if (fallbackVisitedInMemory) return true;
+  try {
+    return window.localStorage.getItem(FIRST_VISIT_STORAGE_KEY) === '1';
+  } catch {
+    return fallbackVisitedInMemory;
+  }
+}
+
+function markVisited(): void {
+  fallbackVisitedInMemory = true;
+  try {
+    window.localStorage.setItem(FIRST_VISIT_STORAGE_KEY, '1');
+  } catch {
+    // Ignore storage write errors in restricted browsing contexts
+  }
+}
+
+interface MidwayLogoMarkProps {
+  className?: string;
+}
+
+export const MidwayLogoMark: React.FC<MidwayLogoMarkProps> = ({ className = 'w-24 h-24' }) => (
+  <svg
+    viewBox="0 0 96 96"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    className={className}
+    aria-hidden="true"
+  >
+    <path
+      d="M18 70V34C18 24 30.5 23 35 29L48 46L61 29C65.5 23 78 24 78 34V70"
+      stroke="currentColor"
+      strokeWidth="7.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+    <circle cx="48" cy="65" r="6.5" fill="#818CF8" />
+  </svg>
+);
+
+export const FirstVisitLoader: React.FC = () => {
+  const [visible, setVisible] = useState<boolean>(() => !hasVisitedBefore());
+  const [exiting, setExiting] = useState(false);
+
+  useEffect(() => {
+    if (!visible) return;
+
+    // Persist immediately so reloads or subsequent visits never replay the intro loader
+    markVisited();
+
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    const holdMs = prefersReducedMotion ? 500 : DISPLAY_DURATION_MS;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const fadeTimer = window.setTimeout(() => {
+      setExiting(true);
+    }, holdMs);
+
+    const removeTimer = window.setTimeout(() => {
+      document.body.style.overflow = prevOverflow;
+      setVisible(false);
+    }, holdMs + FADE_DURATION_MS);
+
+    return () => {
+      window.clearTimeout(fadeTimer);
+      window.clearTimeout(removeTimer);
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [visible]);
+
+  if (!visible) return null;
+
+  return (
+    <div
+      role="status"
+      aria-label="Loading Midway"
+      aria-hidden={exiting}
+      className={`fixed inset-0 z-[100] flex items-center justify-center midway-loader-backdrop transition-opacity duration-[450ms] ease-out ${
+        exiting ? 'opacity-0 pointer-events-none' : 'opacity-100'
+      }`}
+    >
+      <div className="relative flex items-center justify-center">
+        {/* Soft radial brightness halo behind the stationary mark */}
+        <div
+          aria-hidden="true"
+          className="absolute w-60 h-60 sm:w-72 sm:h-72 rounded-full midway-loader-halo pointer-events-none"
+        />
+
+        {/* Contour-matched soft brightness bloom layer */}
+        <div
+          aria-hidden="true"
+          className="absolute inset-0 flex items-center justify-center text-indigo-200 midway-loader-bloom pointer-events-none"
+        >
+          <MidwayLogoMark className="w-24 h-24 sm:w-28 sm:h-28" />
+        </div>
+
+        {/* Crisp, completely stationary foreground brand mark */}
+        <div className="relative text-white midway-loader-mark">
+          <MidwayLogoMark className="w-24 h-24 sm:w-28 sm:h-28" />
+        </div>
+      </div>
+    </div>
+  );
+};
