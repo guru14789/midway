@@ -10,7 +10,9 @@ declare global {
 const CLIENT_ID_RE = /^ca-pub-\d{10,20}$/;
 const SLOT_ID_RE = /^\d{6,20}$/;
 
-const ADSENSE_CLIENT_ID = (import.meta.env.VITE_ADSENSE_CLIENT_ID || '').trim();
+const ADSENSE_CLIENT_ID = (
+  import.meta.env.VITE_ADSENSE_CLIENT_ID || 'ca-pub-1495549365473325'
+).trim();
 const DEFAULT_FOOTER_SLOT = (import.meta.env.VITE_ADSENSE_SLOT_FOOTER || '').trim();
 const DEFAULT_EXPLORE_SLOT = (import.meta.env.VITE_ADSENSE_SLOT_EXPLORE || '').trim();
 
@@ -36,7 +38,7 @@ function loadAdSenseScript(clientId: string): Promise<boolean> {
   if (typeof document === 'undefined') return Promise.resolve(false);
 
   const existing = document.querySelector<HTMLScriptElement>(
-    'script[data-adsense-script="true"]'
+    'script[src*="pagead2.googlesyndication.com/pagead/js/adsbygoogle.js"]'
   );
   if (existing) {
     return Promise.resolve(existing.dataset.loaded !== 'error');
