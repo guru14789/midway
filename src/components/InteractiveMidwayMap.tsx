@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AdvancedMarker,
   InfoWindow,
@@ -6,7 +6,7 @@ import {
   useMap,
   useMapsLibrary,
 } from '@vis.gl/react-google-maps';
-import { ExternalLink, Navigation, Star } from 'lucide-react';
+import { ExternalLink, Loader2, Navigation, Star } from 'lucide-react';
 import { formatDistance, formatDuration, isSafeHttpUrl } from '../services/mapsApi';
 import StarBorder from './StarBorder';
 import type {
@@ -17,6 +17,8 @@ import type {
   PlaceRecommendation,
 } from '../types';
 
+const OpenStreetMapFallback = lazy(() => import('./OpenStreetMapFallback'));
+
 interface InteractiveMidwayMapProps {
   participants: ParticipantInput[];
   activeArea: CandidateArea | null;
@@ -25,6 +27,7 @@ interface InteractiveMidwayMapProps {
   selectedPlace: PlaceRecommendation | null;
   routes: ComputedParticipantRoute[];
   isLoadingRoutes: boolean;
+  useFallbackMap?: boolean;
   onSelectPlace: (place: PlaceRecommendation) => void;
 }
 
@@ -151,6 +154,7 @@ export const InteractiveMidwayMap: React.FC<InteractiveMidwayMapProps> = ({
   selectedPlace,
   routes,
   isLoadingRoutes,
+  useFallbackMap = false,
   onSelectPlace,
 }) => {
   const [infoPlace, setInfoPlace] = useState<PlaceRecommendation | null>(null);
@@ -236,23 +240,44 @@ export const InteractiveMidwayMap: React.FC<InteractiveMidwayMapProps> = ({
 
       {/* Explicit-height Map Container (CF2 compliance) */}
       <div className="relative w-full flex-1 min-h-[420px] lg:min-h-[520px]">
-        <GoogleMap
-          mapId="DEMO_MAP_ID"
-          defaultCenter={initialCenter}
-          defaultZoom={12}
-          reuseMaps
-          gestureHandling="greedy"
-          streetViewControl={false}
-          mapTypeControl={false}
-          internalUsageAttributionIds={MAP_ATTRIBUTION_IDS}
-          style={MAP_CONTAINER_STYLE}
-        >
-          <MapPolylinesAndBounds
-            participants={pinnedParticipants}
-            targetLocation={activeTarget}
-            routes={routes}
-            places={places}
-          />
+        {useFallbackMap ? (
+          <Suspense
+            fallback={
+              <div className="w-full h-full min-h-[420px] lg:min-h-[520px] flex items-center justify-center bg-slate-50 text-xs text-slate-600 gap-2">
+                <Loader2 className="w-4 h-4 text-indigo-600 animate-spin" />
+                Loading OpenStreetMap view...
+              </div>
+            }
+          >
+            <OpenStreetMapFallback
+              participants={pinnedParticipants}
+              activeArea={activeArea}
+              targetLocation={activeTarget}
+              places={places}
+              selectedPlace={selectedPlace}
+              routes={routes}
+              initialCenter={initialCenter}
+              onSelectPlace={onSelectPlace}
+            />
+          </Suspense>
+        ) : (
+          <GoogleMap
+            mapId="DEMO_MAP_ID"
+            defaultCenter={initialCenter}
+            defaultZoom={12}
+            reuseMaps
+            gestureHandling="greedy"
+            streetViewControl={false}
+            mapTypeControl={false}
+            internalUsageAttributionIds={MAP_ATTRIBUTION_IDS}
+            style={MAP_CONTAINER_STYLE}
+          >
+            <MapPolylinesAndBounds
+              participants={pinnedParticipants}
+              targetLocation={activeTarget}
+              routes={routes}
+              places={places}
+            />
 
           {/* Friend Starting Location Markers */}
           {pinnedParticipants.map((p, idx) => (
@@ -377,7 +402,8 @@ export const InteractiveMidwayMap: React.FC<InteractiveMidwayMapProps> = ({
               </div>
             </InfoWindow>
           )}
-        </GoogleMap>
+          </GoogleMap>
+        )}
       </div>
       </div>
     </StarBorder>

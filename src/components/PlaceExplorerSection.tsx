@@ -1,5 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { useMapsLibrary } from '@vis.gl/react-google-maps';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Check,
@@ -99,116 +98,46 @@ function isRestaurantMatch(place: PlaceRecommendation): boolean {
   return hay.includes('restaurant');
 }
 
-let sharedPlacesServiceDiv: HTMLDivElement | null = null;
-function getHiddenPlacesDiv(): HTMLDivElement {
-  if (!sharedPlacesServiceDiv) {
-    sharedPlacesServiceDiv = document.createElement('div');
-  }
-  return sharedPlacesServiceDiv;
-}
+// Module-level photo circuit breaker: after 2 consecutive proxy failures (e.g. 429 quota),
+// stop firing /api/maps/photo requests for 10 minutes and show clean category cards immediately.
+let consecutivePhotoFailures = 0;
+let photoCooldownUntil = 0;
 
 function PlacePhoto({ place }: { place: PlaceRecommendation }) {
-  const placesLib = useMapsLibrary('places');
+  const containerRef = useRef<HTMLDivElement>(null);
   const proxyUrl = place.photoName
     ? `/api/maps/photo?name=${encodeURIComponent(place.photoName)}&w=640&h=440`
     : null;
 
-  const [imgSrc, setImgSrc] = useState<string | null>(proxyUrl);
+  const isCoolingDown = Date.now() < photoCooldownUntil;
+  const [inView, setInView] = useState(false);
   const [imgLoaded, setImgLoaded] = useState(false);
-  const [stage, setStage] = useState<'proxy' | 'legacy_js' | 'new_js' | 'failed'>(
-    proxyUrl ? 'proxy' : 'legacy_js'
-  );
+  const [failed, setFailed] = useState(!proxyUrl || isCoolingDown);
 
   useEffect(() => {
-    setImgSrc(proxyUrl);
     setImgLoaded(false);
-    setStage(proxyUrl ? 'proxy' : 'legacy_js');
+    setFailed(!proxyUrl || Date.now() < photoCooldownUntil);
   }, [place.id, proxyUrl]);
 
   useEffect(() => {
-    if (!placesLib) return;
-    let cancelled = false;
-
-    if (stage === 'legacy_js') {
-      const PlacesServiceCtor = (placesLib as unknown as {
-        PlacesService?: new (el: HTMLDivElement) => {
-          getDetails: (
-            req: { placeId: string; fields: string[] },
-            cb: (
-              result: {
-                photos?: Array<{ getUrl: (opts: { maxWidth?: number; maxHeight?: number }) => string }>;
-              } | null,
-              status: string
-            ) => void
-          ) => void;
-        };
-      })?.PlacesService;
-
-      if (!PlacesServiceCtor || !place.id) {
-        setStage('new_js');
-        return;
-      }
-
-      try {
-        const svc = new PlacesServiceCtor(getHiddenPlacesDiv());
-        svc.getDetails({ placeId: place.id, fields: ['photos'] }, (res, status) => {
-          if (cancelled) return;
-          if (status === 'OK' && res?.photos?.[0]) {
-            const uri = res.photos[0].getUrl({ maxWidth: 640, maxHeight: 440 });
-            if (uri) {
-              setImgSrc(uri);
-              return;
-            }
-          }
-          setStage('new_js');
-        });
-      } catch {
-        if (!cancelled) setStage('new_js');
-      }
-    } else if (stage === 'new_js') {
-      const loadNewJsPhoto = async () => {
-        try {
-          const PlaceCtor = (placesLib as unknown as {
-            Place?: new (opts: { id: string }) => {
-              fetchFields: (opts: { fields: string[] }) => Promise<void>;
-              photos?: Array<{ getURI: (opts: { maxWidth?: number; maxHeight?: number }) => string }>;
-            };
-          })?.Place;
-
-          if (PlaceCtor && place.id) {
-            const p = new PlaceCtor({ id: place.id });
-            await p.fetchFields({ fields: ['photos'] });
-            if (cancelled) return;
-            const uri = p.photos?.[0]?.getURI({ maxWidth: 640, maxHeight: 440 });
-            if (uri) {
-              setImgSrc(uri);
-              return;
-            }
-          }
-        } catch {
-          // Fall through to clean category card
+    if (failed || !proxyUrl || inView) return;
+    const node = containerRef.current;
+    if (!node || typeof IntersectionObserver === 'undefined') {
+      setInView(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setInView(true);
+          observer.disconnect();
         }
-        if (!cancelled) setStage('failed');
-      };
-      void loadNewJsPhoto();
-    }
-
-    return () => {
-      cancelled = true;
-    };
-  }, [stage, placesLib, place.id]);
-
-  const handleImageError = () => {
-    if (stage === 'proxy') {
-      setImgSrc(null);
-      setStage('legacy_js');
-    } else if (stage === 'legacy_js') {
-      setImgSrc(null);
-      setStage('new_js');
-    } else {
-      setStage('failed');
-    }
-  };
+      },
+      { rootMargin: '180px 0px' }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [failed, proxyUrl, inView]);
 
   const CategoryIcon =
     place.category === 'food'
@@ -219,7 +148,7 @@ function PlacePhoto({ place }: { place: PlaceRecommendation }) {
           ? Trees
           : Ticket;
 
-  if (stage === 'failed' || !imgSrc) {
+  if (failed || !proxyUrl) {
     return (
       <div className="w-full h-full bg-gradient-to-br from-slate-100 via-indigo-50/60 to-slate-100 flex flex-col items-center justify-center p-4 text-center">
         <CategoryIcon className="w-7 h-7 text-indigo-400 mb-2" />
@@ -231,21 +160,32 @@ function PlacePhoto({ place }: { place: PlaceRecommendation }) {
   }
 
   return (
-    <div className="relative w-full h-full bg-slate-100 overflow-hidden">
-      <img
-        src={imgSrc}
-        alt={place.name}
-        width={640}
-        height={440}
-        loading="lazy"
-        decoding="async"
-        referrerPolicy="no-referrer"
-        onLoad={() => setImgLoaded(true)}
-        onError={handleImageError}
-        className={`w-full h-full object-cover transition-[opacity,transform] duration-500 ease-out group-hover:scale-[1.03] ${
-          imgLoaded ? 'opacity-100' : 'opacity-0'
-        }`}
-      />
+    <div ref={containerRef} className="relative w-full h-full bg-slate-100 overflow-hidden">
+      {inView && (
+        <img
+          src={proxyUrl}
+          alt={place.name}
+          width={640}
+          height={440}
+          loading="lazy"
+          decoding="async"
+          referrerPolicy="no-referrer"
+          onLoad={() => {
+            consecutivePhotoFailures = 0;
+            setImgLoaded(true);
+          }}
+          onError={() => {
+            consecutivePhotoFailures += 1;
+            if (consecutivePhotoFailures >= 2) {
+              photoCooldownUntil = Date.now() + 10 * 60 * 1000;
+            }
+            setFailed(true);
+          }}
+          className={`w-full h-full object-cover transition-[opacity,transform] duration-500 ease-out group-hover:scale-[1.03] ${
+            imgLoaded ? 'opacity-100' : 'opacity-0'
+          }`}
+        />
+      )}
       {place.photoAttributions.length > 0 && isSafeHttpUrl(place.photoAttributions[0].uri) && (
         <div className="absolute bottom-1.5 right-2 bg-slate-950/65 text-white/90 text-[10px] px-1.5 py-0.5 rounded">
           Photo:{' '}
@@ -294,7 +234,8 @@ export const PlaceExplorerSection: React.FC<PlaceExplorerSectionProps> = ({
 
   const filteredPlaces = useMemo(() => {
     return places.filter((p) => {
-      if (p.rating === null || p.rating <= 4) return false;
+      // Keep unrated OpenStreetMap fallback venues visible while filtering low-rated Google venues
+      if (p.rating !== null && p.rating <= 4) return false;
       if (p.distanceFromMidpointMeters > maxDistanceMeters) return false;
       if (openNowOnly && p.openNow !== true) return false;
       if (budgetFilter !== 'any') {

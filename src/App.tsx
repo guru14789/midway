@@ -167,6 +167,7 @@ const FooterCreditLoop: React.FC = () => {
 export default function App() {
   // Demo Key Quota Defense State
   const [quotaExceeded, setQuotaExceeded] = useState(false);
+  const [mapQuotaExceeded, setMapQuotaExceeded] = useState(!MAPS_API_KEY);
 
   // Firebase Auth, Favorites & History State
   const [user, setUser] = useState<User | null>(null);
@@ -216,9 +217,17 @@ export default function App() {
 
   // Listen for Google Maps Platform Demo Key quota events
   useEffect(() => {
-    const handler = () => setQuotaExceeded(true);
-    window.addEventListener('gmp-quota-exceeded', handler);
-    return () => window.removeEventListener('gmp-quota-exceeded', handler);
+    const handleQuota = () => setQuotaExceeded(true);
+    const handleMapQuota = () => {
+      setQuotaExceeded(true);
+      setMapQuotaExceeded(true);
+    };
+    window.addEventListener('gmp-quota-exceeded', handleQuota);
+    window.addEventListener('gmp-map-quota-exceeded', handleMapQuota);
+    return () => {
+      window.removeEventListener('gmp-quota-exceeded', handleQuota);
+      window.removeEventListener('gmp-map-quota-exceeded', handleMapQuota);
+    };
   }, []);
 
   // Firebase Auth Subscription
@@ -752,7 +761,8 @@ export default function App() {
         {quotaExceeded && (
           <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
             <span>
-              Google Maps Platform quota reached. If you are the app owner, visit{' '}
+              Google Maps Platform daily free quota reached — Midway automatically switched to free
+              OpenStreetMap mode so you can keep planning. App owner? Visit{' '}
               <a
                 href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
                 target="_blank"
@@ -761,7 +771,7 @@ export default function App() {
               >
                 maps developer site
               </a>{' '}
-              for instructions to update your account.
+              to update your account anytime.
             </span>
           </div>
         )}
@@ -1069,6 +1079,7 @@ export default function App() {
                   selectedPlace={selectedPlace}
                   routes={routes}
                   isLoadingRoutes={isLoadingRoutes}
+                  useFallbackMap={mapQuotaExceeded}
                   onSelectPlace={handleSelectPlace}
                 />
               </div>

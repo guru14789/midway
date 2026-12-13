@@ -6,18 +6,28 @@ import './index.css';
 // Tier 1 Google Maps Platform Demo Key Quota Defense (Module Root before React render)
 (window as unknown as { gm_authFailure?: () => void }).gm_authFailure = () => {
   window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+  window.dispatchEvent(new CustomEvent('gmp-map-quota-exceeded'));
 };
 
 const origConsoleError = console.error;
 console.error = (...args: unknown[]) => {
   origConsoleError.apply(console, args);
   const msg = args.map((a) => String(a)).join(' ');
-  if (
+  const isMapJsFailure =
     msg.includes('OverQuotaMapError') ||
+    msg.includes('BillingNotEnabledMapError') ||
+    msg.includes('ApiNotActivatedMapError') ||
+    msg.includes('InvalidKeyMapError') ||
+    msg.includes('RefererNotAllowedMapError');
+  if (
+    isMapJsFailure ||
     msg.includes('QuotaExceededError') ||
     msg.includes('RESOURCE_EXHAUSTED')
   ) {
     window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+    if (isMapJsFailure || msg.includes('QuotaExceededError')) {
+      window.dispatchEvent(new CustomEvent('gmp-map-quota-exceeded'));
+    }
   }
 };
 

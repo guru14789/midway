@@ -9,7 +9,10 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useAutocompleteSuggestions } from '../hooks/useAutocompleteSuggestions';
+import {
+  useAutocompleteSuggestions,
+  type AutocompleteItem,
+} from '../hooks/useAutocompleteSuggestions';
 import { geocodeLocation } from '../services/mapsApi';
 import type { ParticipantInput, TravelMode } from '../types';
 import { TRAVEL_MODE_LABELS } from '../types';
@@ -63,49 +66,94 @@ export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps>
   }, []);
 
   const handleSelectSuggestion = useCallback(
-    async (suggestion: google.maps.places.AutocompleteSuggestion) => {
-      if (!placesLib || !suggestion.placePrediction) return;
-      const pred = suggestion.placePrediction;
-      const place = pred.toPlace();
-      setIsResolving(true);
+    async (item: AutocompleteItem) => {
       setLocalError(null);
       setIsFocused(false);
 
-      try {
-        await place.fetchFields({
-          fields: ['displayName', 'formattedAddress', 'location'],
+      // Free OpenStreetMap suggestion already includes coordinates (0 Google API calls!)
+      if (item.source === 'osm' && item.osmLocation) {
+        onUpdate(participant.id, {
+          query: item.mainText,
+          formattedAddress: item.osmLocation.formattedAddress,
+          location: { lat: item.osmLocation.lat, lng: item.osmLocation.lng },
+          placeId: item.id,
         });
+        resetSession();
+        return;
+      }
 
-        const loc = place.location;
-        if (!loc) {
-          throw new Error('Could not read coordinates for this location.');
+      const pred = item.googleSuggestion?.placePrediction;
+      setIsResolving(true);
+
+      try {
+        if (placesLib && pred) {
+          const place = pred.toPlace();
+          await place.fetchFields({
+            fields: ['displayName', 'formattedAddress', 'location'],
+          });
+
+          const loc = place.location;
+          if (loc) {
+            const lat = typeof loc.lat === 'function' ? loc.lat() : Number(loc.lat);
+            const lng = typeof loc.lng === 'function' ? loc.lng() : Number(loc.lng);
+            const label =
+              place.formattedAddress || place.displayName || pred.text?.text || item.mainText;
+
+            if (!isMountedRef.current) return;
+            onUpdate(participant.id, {
+              query: pred.mainText?.text || place.displayName || label,
+              formattedAddress: label,
+              location: { lat, lng },
+              placeId: pred.placeId || place.id,
+            });
+            resetSession();
+            return;
+          }
         }
 
-        const lat = typeof loc.lat === 'function' ? loc.lat() : Number(loc.lat);
-        const lng = typeof loc.lng === 'function' ? loc.lng() : Number(loc.lng);
-        const label =
-          place.formattedAddress || place.displayName || pred.text?.text || participant.query;
-
+        // Fallback to server geocode (which automatically falls back to free OSM) if fetchFields didn't return coords
+        const queryText = item.secondaryText
+          ? `${item.mainText}, ${item.secondaryText}`
+          : item.mainText;
+        const geo = await geocodeLocation({ address: queryText });
         if (!isMountedRef.current) return;
         onUpdate(participant.id, {
-          query: pred.mainText?.text || place.displayName || label,
-          formattedAddress: label,
-          location: { lat, lng },
-          placeId: pred.placeId || place.id,
+          query: geo.shortName || item.mainText,
+          formattedAddress: geo.formattedAddress,
+          location: { lat: geo.lat, lng: geo.lng },
+          placeId: geo.placeId || item.id,
         });
         resetSession();
       } catch (err) {
         if (!isMountedRef.current) return;
-        const msg = err instanceof Error ? err.message : 'Unable to resolve selected place.';
-        if (msg.includes('RESOURCE_EXHAUSTED') || msg.includes('OVER_QUERY_LIMIT')) {
+        const msg = err instanceof Error ? err.message : '';
+        if (msg.includes('RESOURCE_EXHAUSTED') || msg.includes('OVER_QUERY_LIMIT') || msg.includes('429')) {
           window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
         }
-        setLocalError('Could not load coordinates. Please try selecting again.');
+        // Retry once via free server geocode fallback when Google Place.fetchFields hits 100/day quota
+        try {
+          const queryText = item.secondaryText
+            ? `${item.mainText}, ${item.secondaryText}`
+            : item.mainText;
+          const geo = await geocodeLocation({ address: queryText });
+          if (!isMountedRef.current) return;
+          onUpdate(participant.id, {
+            query: geo.shortName || item.mainText,
+            formattedAddress: geo.formattedAddress,
+            location: { lat: geo.lat, lng: geo.lng },
+            placeId: geo.placeId || item.id,
+          });
+          resetSession();
+          return;
+        } catch {
+          if (!isMountedRef.current) return;
+          setLocalError('Could not load coordinates. Please try selecting again.');
+        }
       } finally {
         if (isMountedRef.current) setIsResolving(false);
       }
     },
-    [placesLib, participant.id, participant.query, onUpdate, resetSession]
+    [placesLib, participant.id, onUpdate, resetSession]
   );
 
   const handleManualGeocode = useCallback(async () => {
@@ -378,32 +426,28 @@ export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps>
               </div>
             ) : (
               <ul className="divide-y divide-slate-100 max-h-60 overflow-y-auto" role="listbox">
-                {suggestions.map((suggestion) => {
-                  const pred = suggestion.placePrediction;
-                  if (!pred) return null;
-                  return (
-                    <li key={pred.placeId || pred.text.text}>
-                      <button
-                        type="button"
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => void handleSelectSuggestion(suggestion)}
-                        className="w-full text-left px-3.5 py-2.5 hover:bg-indigo-50/70 transition-colors flex items-start gap-2.5"
-                      >
-                        <MapPin className="w-4 h-4 text-indigo-500 shrink-0 mt-0.5" />
-                        <div className="min-w-0">
-                          <div className="text-sm font-medium text-slate-900 truncate">
-                            {pred.mainText?.text || pred.text.text}
-                          </div>
-                          {pred.secondaryText?.text && (
-                            <div className="text-xs text-slate-500 truncate">
-                              {pred.secondaryText.text}
-                            </div>
-                          )}
+                {suggestions.map((suggestion) => (
+                  <li key={suggestion.id}>
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => void handleSelectSuggestion(suggestion)}
+                      className="w-full text-left px-3.5 py-2.5 hover:bg-indigo-50/70 transition-colors flex items-start gap-2.5"
+                    >
+                      <MapPin className="w-4 h-4 text-indigo-500 shrink-0 mt-0.5" />
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium text-slate-900 truncate">
+                          {suggestion.mainText}
                         </div>
-                      </button>
-                    </li>
-                  );
-                })}
+                        {suggestion.secondaryText && (
+                          <div className="text-xs text-slate-500 truncate">
+                            {suggestion.secondaryText}
+                          </div>
+                        )}
+                      </div>
+                    </button>
+                  </li>
+                ))}
               </ul>
             )}
           </motion.div>

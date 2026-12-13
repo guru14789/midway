@@ -1,5 +1,12 @@
 import express from 'express';
 import type { Request, Response } from 'express';
+import {
+  osmAutocomplete,
+  osmComputeRoute,
+  osmComputeRouteMatrix,
+  osmGeocode,
+  osmNearbyPlaces,
+} from './osmFallback.js';
 
 const SOLUTION_ID = 'gmp_mcp_codeassist_v1_aistudio';
 
@@ -15,7 +22,37 @@ interface CachedGeocodeResult {
   expiresAt: number;
 }
 const GEOCODE_CACHE = new Map<string, CachedGeocodeResult>();
-const GEOCODE_CACHE_TTL_MS = 10 * 60 * 1000;
+const GEOCODE_CACHE_TTL_MS = 15 * 60 * 1000;
+
+const AUTOCOMPLETE_CACHE = new Map<
+  string,
+  { items: Awaited<ReturnType<typeof osmAutocomplete>>; expiresAt: number }
+>();
+const AUTOCOMPLETE_CACHE_TTL_MS = 10 * 60 * 1000;
+
+const PLACES_CACHE = new Map<string, { places: unknown[]; expiresAt: number }>();
+const PLACES_CACHE_TTL_MS = 15 * 60 * 1000;
+
+const MIDPOINT_CACHE = new Map<string, { payload: unknown; expiresAt: number }>();
+const MIDPOINT_CACHE_TTL_MS = 15 * 60 * 1000;
+
+// Per-service cooldown after Google Maps returns HTTP 429 / quota exceeded so we
+// immediately use free OpenStreetMap fallbacks instead of waiting on doomed 429 requests.
+const GOOGLE_QUOTA_COOLDOWN_MS = 10 * 60 * 1000;
+const googleCooldownUntil: Record<'geocode' | 'places' | 'routes' | 'photo', number> = {
+  geocode: 0,
+  places: 0,
+  routes: 0,
+  photo: 0,
+};
+
+function isGoogleCoolingDown(service: 'geocode' | 'places' | 'routes' | 'photo'): boolean {
+  return Date.now() < googleCooldownUntil[service];
+}
+
+function markGoogleQuotaHit(service: 'geocode' | 'places' | 'routes' | 'photo'): void {
+  googleCooldownUntil[service] = Date.now() + GOOGLE_QUOTA_COOLDOWN_MS;
+}
 
 function getMapsApiKey(): string {
   return process.env.GOOGLE_MAPS_API_KEY || process.env.VITE_GOOGLE_MAPS_API_KEY || '';
@@ -665,13 +702,42 @@ function extractNeighborhoodFromAddress(address: string): string {
 export function createMapsRouter(): express.Router {
   const router = express.Router();
 
-  // 1. Geocode & Reverse Geocode Proxy
-  router.post('/geocode', async (req: Request, res: Response) => {
-    const apiKey = getMapsApiKey();
-    if (!apiKey) {
-      res.status(500).json({ error: 'Google Maps API key is not configured on the server.' });
+  // 0. Free Autocomplete Proxy (OpenStreetMap Photon + Nominatim, zero billing)
+  router.post('/autocomplete', async (req: Request, res: Response) => {
+    const { query } = req.body as { query?: string };
+    const trimmed = typeof query === 'string' ? query.trim() : '';
+    if (trimmed.length < 2 || trimmed.length > 200) {
+      res.json({ suggestions: [] });
       return;
     }
+
+    const cacheKey = trimmed.toLowerCase();
+    const cached = AUTOCOMPLETE_CACHE.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      res.json({ suggestions: cached.items });
+      return;
+    }
+
+    try {
+      const items = await osmAutocomplete(trimmed);
+      if (AUTOCOMPLETE_CACHE.size > 200) {
+        const oldest = AUTOCOMPLETE_CACHE.keys().next().value;
+        if (oldest !== undefined) AUTOCOMPLETE_CACHE.delete(oldest);
+      }
+      AUTOCOMPLETE_CACHE.set(cacheKey, {
+        items,
+        expiresAt: Date.now() + AUTOCOMPLETE_CACHE_TTL_MS,
+      });
+      res.json({ suggestions: items });
+    } catch (err) {
+      console.error('Free autocomplete proxy error:', err);
+      res.json({ suggestions: [] });
+    }
+  });
+
+  // 1. Geocode & Reverse Geocode Proxy (Google Maps primary + free OSM Nominatim fallback)
+  router.post('/geocode', async (req: Request, res: Response) => {
+    const apiKey = getMapsApiKey();
 
     const { address, lat, lng } = req.body as {
       address?: string;
@@ -688,11 +754,15 @@ export function createMapsRouter(): express.Router {
           return;
         }
         cacheKey = `latlng:${lat.toFixed(4)},${lng.toFixed(4)}`;
-        url = `https://maps.googleapis.com/maps/api/geocode/json?latlng=${lat},${lng}&key=${encodeURIComponent(apiKey)}`;
+        if (apiKey) {
+          url = `https://maps.googleapis.com/maps/api/geocode/json?latlng=${lat},${lng}&key=${encodeURIComponent(apiKey)}`;
+        }
       } else if (typeof address === 'string' && address.trim().length > 0 && address.trim().length <= 300) {
         const normalizedAddr = address.trim().toLowerCase();
         cacheKey = `addr:${normalizedAddr}`;
-        url = `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(address.trim())}&key=${encodeURIComponent(apiKey)}`;
+        if (apiKey) {
+          url = `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(address.trim())}&key=${encodeURIComponent(apiKey)}`;
+        }
       } else {
         res.status(400).json({ error: 'Provide either a valid address string or lat/lng coordinates.' });
         return;
@@ -710,76 +780,82 @@ export function createMapsRouter(): express.Router {
         return;
       }
 
-      const resp = await fetch(url);
-      const data = (await resp.json()) as {
-        status?: string;
-        error_message?: string;
-        results?: Array<{
-          place_id?: string;
-          formatted_address?: string;
-          geometry?: { location?: { lat: number; lng: number } };
-          address_components?: Array<{ long_name: string; types: string[] }>;
-        }>;
-      };
-
-      if (isQuotaError(resp.status, data)) {
-        res.status(429).json({ error: 'Google Maps Platform quota reached.', quotaExceeded: true });
-        return;
-      }
-
-      if (data.status !== 'OK' || !data.results || data.results.length === 0) {
-        res.status(404).json({
-          error: data.error_message || 'Location could not be found. Try adding a city or landmark.',
+      const saveAndSend = (payload: {
+        lat: number;
+        lng: number;
+        formattedAddress: string;
+        shortName: string;
+        placeId: string;
+      }) => {
+        if (GEOCODE_CACHE.size > 200) {
+          const oldest = GEOCODE_CACHE.keys().next().value;
+          if (oldest !== undefined) GEOCODE_CACHE.delete(oldest);
+        }
+        GEOCODE_CACHE.set(cacheKey, {
+          ...payload,
+          expiresAt: Date.now() + GEOCODE_CACHE_TTL_MS,
         });
-        return;
-      }
-
-      const best = data.results[0];
-      const loc = best.geometry?.location;
-      if (!loc) {
-        res.status(404).json({ error: 'No coordinates returned for this location.' });
-        return;
-      }
-
-      const comps = best.address_components || [];
-      const shortName =
-        comps.find((c) => c.types.includes('neighborhood'))?.long_name ||
-        comps.find((c) => c.types.includes('sublocality_level_1'))?.long_name ||
-        comps.find((c) => c.types.includes('locality'))?.long_name ||
-        best.formatted_address?.split(',')[0] ||
-        'Selected Location';
-
-      const payload = {
-        lat: loc.lat,
-        lng: loc.lng,
-        formattedAddress: best.formatted_address || shortName,
-        shortName,
-        placeId: best.place_id || '',
+        res.json(payload);
       };
 
-      if (GEOCODE_CACHE.size > 200) {
-        const oldest = GEOCODE_CACHE.keys().next().value;
-        if (oldest !== undefined) GEOCODE_CACHE.delete(oldest);
-      }
-      GEOCODE_CACHE.set(cacheKey, {
-        ...payload,
-        expiresAt: Date.now() + GEOCODE_CACHE_TTL_MS,
-      });
+      if (apiKey && url && !isGoogleCoolingDown('geocode')) {
+        const resp = await fetch(url);
+        const data = (await resp.json().catch(() => ({}))) as {
+          status?: string;
+          error_message?: string;
+          results?: Array<{
+            place_id?: string;
+            formatted_address?: string;
+            geometry?: { location?: { lat: number; lng: number } };
+            address_components?: Array<{ long_name: string; types: string[] }>;
+          }>;
+        };
 
-      res.json(payload);
+        if (isQuotaError(resp.status, data)) {
+          markGoogleQuotaHit('geocode');
+        } else if (data.status === 'OK' && data.results && data.results.length > 0) {
+          const best = data.results[0];
+          const loc = best.geometry?.location;
+          if (loc) {
+            const comps = best.address_components || [];
+            const shortName =
+              comps.find((c) => c.types.includes('neighborhood'))?.long_name ||
+              comps.find((c) => c.types.includes('sublocality_level_1'))?.long_name ||
+              comps.find((c) => c.types.includes('locality'))?.long_name ||
+              best.formatted_address?.split(',')[0] ||
+              'Selected Location';
+
+            saveAndSend({
+              lat: loc.lat,
+              lng: loc.lng,
+              formattedAddress: best.formatted_address || shortName,
+              shortName,
+              placeId: best.place_id || '',
+            });
+            return;
+          }
+        }
+      }
+
+      // Seamless free OpenStreetMap fallback when Google Geocoding quota is reached or returns no hit
+      const osmHit = await osmGeocode({ address, lat, lng });
+      if (osmHit) {
+        saveAndSend(osmHit);
+        return;
+      }
+
+      res.status(404).json({
+        error: 'Location could not be found. Try adding a city or landmark.',
+      });
     } catch (err) {
       console.error('Geocode proxy error:', err);
       res.status(502).json({ error: 'Unable to reach Geocoding service.' });
     }
   });
 
-  // 2. Smart Midpoint Engine (Practical Areas + ComputeRouteMatrix Fairness Comparison)
+  // 2. Smart Midpoint Engine (Google primary + free OpenStreetMap/OSRM automatic fallback)
   router.post('/midpoint', async (req: Request, res: Response) => {
     const apiKey = getMapsApiKey();
-    if (!apiKey) {
-      res.status(500).json({ error: 'Google Maps API key is not configured on the server.' });
-      return;
-    }
 
     const { participants, defaultTravelMode } = req.body as {
       participants?: Array<{
@@ -809,6 +885,15 @@ export function createMapsRouter(): express.Router {
       ? (defaultTravelMode as string)
       : 'DRIVE';
 
+    const midpointCacheKey = `${primaryMode}|${participants
+      .map((p) => `${p.lat.toFixed(3)},${p.lng.toFixed(3)}:${p.travelMode || primaryMode}`)
+      .join(';')}`;
+    const cachedMidpoint = MIDPOINT_CACHE.get(midpointCacheKey);
+    if (cachedMidpoint && cachedMidpoint.expiresAt > Date.now()) {
+      res.json(cachedMidpoint.payload);
+      return;
+    }
+
     try {
       const points = participants.map((p) => ({ lat: p.lat, lng: p.lng }));
       const centroid = sphericalCentroid(points);
@@ -819,31 +904,61 @@ export function createMapsRouter(): express.Router {
       );
       const hubSearchRadius = Math.min(15000, Math.max(1800, Math.round(maxSpreadMeters * 0.42)));
 
-      const [nearbyRes, centroidLabel] = await Promise.all([
-        fetchNearbyPlaces(
-          apiKey,
-          centroid,
-          hubSearchRadius,
-          [
-            ...CATEGORY_INCLUDED_TYPES.all,
-            'transit_station',
-            'subway_station',
-            'train_station',
-          ],
-          20
-        ),
-        reverseGeocodeAreaLabel(apiKey, centroid),
+      let rawPlaces: RawPlace[] = [];
+      let osmFallbackPlaces: Awaited<ReturnType<typeof osmNearbyPlaces>> | null = null;
+      let centroidLabel: { name: string; subtitle: string; quotaExceeded?: boolean } = {
+        name: 'Central Midpoint',
+        subtitle: 'Central area between locations',
+      };
+
+      const canUseGooglePlaces = Boolean(apiKey) && !isGoogleCoolingDown('places');
+      const canUseGoogleGeocode = Boolean(apiKey) && !isGoogleCoolingDown('geocode');
+
+      const [nearbyRes, geoLabel] = await Promise.all([
+        canUseGooglePlaces
+          ? fetchNearbyPlaces(
+              apiKey,
+              centroid,
+              hubSearchRadius,
+              [
+                ...CATEGORY_INCLUDED_TYPES.all,
+                'transit_station',
+                'subway_station',
+                'train_station',
+              ],
+              20
+            )
+          : Promise.resolve({ places: [] as RawPlace[], quotaExceeded: true }),
+        canUseGoogleGeocode
+          ? reverseGeocodeAreaLabel(apiKey, centroid)
+          : Promise.resolve({ name: '', subtitle: '', quotaExceeded: true }),
       ]);
 
-      if (nearbyRes.quotaExceeded || centroidLabel.quotaExceeded) {
-        res.status(429).json({
-          error: 'Google Maps Platform quota reached.',
-          quotaExceeded: true,
-        });
-        return;
+      if (nearbyRes.quotaExceeded) {
+        markGoogleQuotaHit('places');
+        osmFallbackPlaces = await osmNearbyPlaces(
+          centroid,
+          Math.max(hubSearchRadius, 3500),
+          'all',
+          primaryMode
+        );
+      } else {
+        rawPlaces = nearbyRes.places || [];
       }
 
-      const rawPlaces = nearbyRes.places || [];
+      if (geoLabel.quotaExceeded || !geoLabel.name) {
+        if (geoLabel.quotaExceeded) markGoogleQuotaHit('geocode');
+        const osmGeo = await osmGeocode({ lat: centroid.lat, lng: centroid.lng });
+        if (osmGeo) {
+          centroidLabel = {
+            name: osmGeo.shortName,
+            subtitle: osmGeo.formattedAddress,
+          };
+        }
+      } else {
+        centroidLabel = geoLabel;
+      }
+
       const transitPlaces = rawPlaces.filter((pl) =>
         (pl.types || []).some((t) =>
           ['transit_station', 'subway_station', 'train_station', 'bus_station'].includes(t)
@@ -912,6 +1027,7 @@ export function createMapsRouter(): express.Router {
         });
       }
 
+      // Limit candidate hubs to 3 total to reduce Google ComputeRouteMatrix quota burn by 25-40%
       const scoredHubs = [...rawPlaces]
         .filter((p) => isValidLatLng(p.location?.latitude, p.location?.longitude))
         .sort((a, b) => {
@@ -923,7 +1039,7 @@ export function createMapsRouter(): express.Router {
         });
 
       for (const pl of scoredHubs) {
-        if (candidateSeed.length >= 4) break;
+        if (candidateSeed.length >= 3) break;
         const loc = { lat: pl.location!.latitude!, lng: pl.location!.longitude! };
         const tooClose = candidateSeed.some(
           (existing) => haversineMeters(existing.location, loc) < minHubSpacing
@@ -960,21 +1076,52 @@ export function createMapsRouter(): express.Router {
         });
       }
 
+      if (candidateSeed.length < 3 && osmFallbackPlaces && osmFallbackPlaces.length > 0) {
+        for (const pl of osmFallbackPlaces) {
+          if (candidateSeed.length >= 3) break;
+          const tooClose = candidateSeed.some(
+            (existing) => haversineMeters(existing.location, pl.location) < minHubSpacing
+          );
+          if (tooClose) continue;
+          candidateSeed.push({
+            id: `hub-${pl.id}`,
+            name: pl.name,
+            subtitle: pl.shortAddress || 'Nearby meeting hub',
+            location: pl.location,
+            isGeographicCentroid: false,
+            hasTransitHub: false,
+          });
+        }
+      }
+
       if (candidateSeed.length < 3 && maxSpreadMeters > 2000) {
         for (let i = 0; i < Math.min(2, points.length) && candidateSeed.length < 3; i++) {
           const biasedLoc: LatLng = {
             lat: centroid.lat * 0.72 + points[i].lat * 0.28,
             lng: centroid.lng * 0.72 + points[i].lng * 0.28,
           };
-          const label = await reverseGeocodeAreaLabel(apiKey, biasedLoc);
-          if (label.quotaExceeded) {
-            res.status(429).json({ error: 'Google Maps Platform quota reached.', quotaExceeded: true });
-            return;
+          let labelName = `Alternative Area ${i + 1}`;
+          let labelSub = `Along ${participants[i].name}'s corridor`;
+          if (apiKey && !isGoogleCoolingDown('geocode')) {
+            const label = await reverseGeocodeAreaLabel(apiKey, biasedLoc);
+            if (label.quotaExceeded) {
+              markGoogleQuotaHit('geocode');
+            } else if (label.name) {
+              labelName = label.name;
+              labelSub = label.subtitle || labelSub;
+            }
+          }
+          if (labelName.startsWith('Alternative Area')) {
+            const osmGeo = await osmGeocode({ lat: biasedLoc.lat, lng: biasedLoc.lng });
+            if (osmGeo?.shortName) {
+              labelName = osmGeo.shortName;
+              labelSub = osmGeo.formattedAddress || labelSub;
+            }
           }
           candidateSeed.push({
             id: `hub-corridor-${i}`,
-            name: label.name,
-            subtitle: label.subtitle || `Along ${participants[i].name}'s corridor`,
+            name: labelName,
+            subtitle: labelSub,
             location: biasedLoc,
             isGeographicCentroid: false,
             hasTransitHub: false,
@@ -1002,50 +1149,64 @@ export function createMapsRouter(): express.Router {
           lat: participants[idx].lat,
           lng: participants[idx].lng,
         }));
-        let matrixRes = await computeRouteMatrixForMode(apiKey, origins, destinations, mode);
-        if (matrixRes.quotaExceeded) {
-          res.status(429).json({
-            error: 'Google Maps Platform quota reached.',
-            quotaExceeded: true,
-          });
-          return;
-        }
-        const hasValidDuration = matrixRes.elements.some(
-          (el) => parseDurationSeconds(el.duration) !== null
-        );
-        if (
-          (matrixRes.error || matrixRes.elements.length === 0 || !hasValidDuration) &&
-          mode !== 'DRIVE'
-        ) {
-          const fallbackRes = await computeRouteMatrixForMode(
-            apiKey,
-            origins,
-            destinations,
-            'DRIVE'
-          );
-          if (fallbackRes.quotaExceeded) {
-            res.status(429).json({
-              error: 'Google Maps Platform quota reached.',
-              quotaExceeded: true,
-            });
-            return;
-          }
-          if (!fallbackRes.error && fallbackRes.elements.length > 0) {
-            matrixRes = fallbackRes;
+
+        let usedGoogle = false;
+        if (apiKey && !isGoogleCoolingDown('routes')) {
+          let matrixRes = await computeRouteMatrixForMode(apiKey, origins, destinations, mode);
+          if (matrixRes.quotaExceeded) {
+            markGoogleQuotaHit('routes');
+          } else {
+            const hasValidDuration = matrixRes.elements.some(
+              (el) => parseDurationSeconds(el.duration) !== null
+            );
+            if (
+              (matrixRes.error || matrixRes.elements.length === 0 || !hasValidDuration) &&
+              mode !== 'DRIVE'
+            ) {
+              const fallbackRes = await computeRouteMatrixForMode(
+                apiKey,
+                origins,
+                destinations,
+                'DRIVE'
+              );
+              if (fallbackRes.quotaExceeded) {
+                markGoogleQuotaHit('routes');
+              } else if (!fallbackRes.error && fallbackRes.elements.length > 0) {
+                matrixRes = fallbackRes;
+              }
+            }
+
+            if (!isGoogleCoolingDown('routes') && matrixRes.elements.length > 0) {
+              usedGoogle = true;
+              for (const el of matrixRes.elements) {
+                const oIdx = el.originIndex ?? 0;
+                const dIdx = el.destinationIndex ?? 0;
+                const realParticipantIdx = pIndices[oIdx];
+                if (realParticipantIdx === undefined) continue;
+                const key = `${realParticipantIdx}:${dIdx}`;
+                matrixLookup[key] = {
+                  durationSeconds: parseDurationSeconds(el.duration),
+                  distanceMeters: typeof el.distanceMeters === 'number' ? el.distanceMeters : null,
+                  condition: el.condition || 'ROUTE_NOT_FOUND',
+                };
+              }
+            }
           }
         }
 
-        for (const el of matrixRes.elements) {
-          const oIdx = el.originIndex ?? 0;
-          const dIdx = el.destinationIndex ?? 0;
-          const realParticipantIdx = pIndices[oIdx];
-          if (realParticipantIdx === undefined) continue;
-          const key = `${realParticipantIdx}:${dIdx}`;
-          matrixLookup[key] = {
-            durationSeconds: parseDurationSeconds(el.duration),
-            distanceMeters: typeof el.distanceMeters === 'number' ? el.distanceMeters : null,
-            condition: el.condition || 'ROUTE_NOT_FOUND',
-          };
+        // Free OSRM + road-factor matrix fallback whenever Google Routes quota is reached
+        if (!usedGoogle) {
+          const osmMatrix = await osmComputeRouteMatrix(origins, destinations, mode);
+          for (const el of osmMatrix) {
+            const realParticipantIdx = pIndices[el.originIndex];
+            if (realParticipantIdx === undefined) continue;
+            const key = `${realParticipantIdx}:${el.destinationIndex}`;
+            matrixLookup[key] = {
+              durationSeconds: el.durationSeconds,
+              distanceMeters: el.distanceMeters,
+              condition: el.condition,
+            };
+          }
         }
       }
 
@@ -1118,13 +1279,16 @@ export function createMapsRouter(): express.Router {
 
       const bestLocation = finalCandidates[0]?.location || centroid;
 
-      let normalizedPlaces = hangoutPlaces
-        .map((pl) => normalizePlace(pl, bestLocation, primaryMode))
-        .filter((p): p is NonNullable<typeof p> => p !== null && p.rating !== null && p.rating > 4)
-        .sort((a, b) => mostRatedScore(b) - mostRatedScore(a));
+      let normalizedPlaces: Array<NonNullable<ReturnType<typeof normalizePlace>>> =
+        osmFallbackPlaces !== null
+          ? osmFallbackPlaces
+          : hangoutPlaces
+              .map((pl) => normalizePlace(pl, bestLocation, primaryMode))
+              .filter((p): p is NonNullable<typeof p> => p !== null && p.rating !== null && p.rating > 4)
+              .sort((a, b) => mostRatedScore(b) - mostRatedScore(a));
 
       let placesRadiusMeters = hubSearchRadius;
-      if (normalizedPlaces.length < 6) {
+      if (normalizedPlaces.length < 6 && apiKey && !isGoogleCoolingDown('places')) {
         const expandedRadius = Math.max(hubSearchRadius, 5000);
         const extraRes = await fetchNearbyPlaces(
           apiKey,
@@ -1133,7 +1297,9 @@ export function createMapsRouter(): express.Router {
           CATEGORY_INCLUDED_TYPES.all,
           20
         );
-        if (!extraRes.error && !extraRes.quotaExceeded && extraRes.places.length > 0) {
+        if (extraRes.quotaExceeded) {
+          markGoogleQuotaHit('places');
+        } else if (!extraRes.error && extraRes.places.length > 0) {
           placesRadiusMeters = expandedRadius;
           const mergedMap = new Map(normalizedPlaces.map((p) => [p.id, p]));
           for (const pl of extraRes.places) {
@@ -1148,26 +1314,42 @@ export function createMapsRouter(): express.Router {
         }
       }
 
-      res.json({
+      if (normalizedPlaces.length === 0 && osmFallbackPlaces === null) {
+        normalizedPlaces = await osmNearbyPlaces(
+          bestLocation,
+          Math.max(hubSearchRadius, 4000),
+          'all',
+          primaryMode
+        );
+      }
+
+      const responsePayload = {
         geographicMidpoint: centroid,
         searchRadiusMeters: hubSearchRadius,
         placesRadiusMeters,
         candidates: finalCandidates,
         initialPlaces: normalizedPlaces,
+      };
+
+      if (MIDPOINT_CACHE.size > 100) {
+        const oldest = MIDPOINT_CACHE.keys().next().value;
+        if (oldest !== undefined) MIDPOINT_CACHE.delete(oldest);
+      }
+      MIDPOINT_CACHE.set(midpointCacheKey, {
+        payload: responsePayload,
+        expiresAt: Date.now() + MIDPOINT_CACHE_TTL_MS,
       });
+
+      res.json(responsePayload);
     } catch (err) {
       console.error('Midpoint calculation error:', err);
       res.status(502).json({ error: 'Unable to calculate midpoint right now. Please try again.' });
     }
   });
 
-  // 3. Nearby Places Discovery by Category & Radius
+  // 3. Nearby Places Discovery by Category & Radius (Cached + Free OpenStreetMap fallback)
   router.post('/places', async (req: Request, res: Response) => {
     const apiKey = getMapsApiKey();
-    if (!apiKey) {
-      res.status(500).json({ error: 'Google Maps API key is not configured on the server.' });
-      return;
-    }
 
     const { lat, lng, category, radiusMeters, travelMode } = req.body as {
       lat?: number;
@@ -1187,7 +1369,38 @@ export function createMapsRouter(): express.Router {
     const radius = Math.min(25000, Math.max(500, Number(radiusMeters) || 3000));
     const mode = VALID_TRAVEL_MODES.has(travelMode || '') ? (travelMode as string) : 'DRIVE';
 
+    const cacheKey = `${center.lat.toFixed(3)},${center.lng.toFixed(3)}:${cat}:${radius}:${mode}`;
+    const cached = PLACES_CACHE.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      res.json({ places: cached.places });
+      return;
+    }
+
+    const cacheAndRespond = (places: unknown[]) => {
+      if (places.length > 0) {
+        if (PLACES_CACHE.size > 120) {
+          const oldest = PLACES_CACHE.keys().next().value;
+          if (oldest !== undefined) PLACES_CACHE.delete(oldest);
+        }
+        PLACES_CACHE.set(cacheKey, {
+          places,
+          expiresAt: Date.now() + PLACES_CACHE_TTL_MS,
+        });
+      }
+      res.json({ places });
+    };
+
+    const respondWithOsmFallback = async () => {
+      const osmPlaces = await osmNearbyPlaces(center, radius, cat, mode);
+      cacheAndRespond(osmPlaces);
+    };
+
     try {
+      if (!apiKey || isGoogleCoolingDown('places')) {
+        await respondWithOsmFallback();
+        return;
+      }
+
       if (cat === 'food') {
         const result = await fetchNearbyPlaces(
           apiKey,
@@ -1198,14 +1411,12 @@ export function createMapsRouter(): express.Router {
         );
 
         if (result.quotaExceeded) {
-          res.status(429).json({
-            error: 'Google Maps Platform quota reached.',
-            quotaExceeded: true,
-          });
+          markGoogleQuotaHit('places');
+          await respondWithOsmFallback();
           return;
         }
         if (result.error) {
-          res.status(502).json({ error: result.error });
+          await respondWithOsmFallback();
           return;
         }
 
@@ -1221,7 +1432,7 @@ export function createMapsRouter(): express.Router {
             return mostRatedScore(b) * bIsRestaurant - mostRatedScore(a) * aIsRestaurant;
           });
 
-        res.json({ places: normalized });
+        cacheAndRespond(normalized);
         return;
       }
 
@@ -1245,14 +1456,12 @@ export function createMapsRouter(): express.Router {
         ]);
 
         if (turfRes.quotaExceeded || funRes.quotaExceeded) {
-          res.status(429).json({
-            error: 'Google Maps Platform quota reached.',
-            quotaExceeded: true,
-          });
+          markGoogleQuotaHit('places');
+          await respondWithOsmFallback();
           return;
         }
         if (turfRes.error && funRes.error) {
-          res.status(502).json({ error: funRes.error });
+          await respondWithOsmFallback();
           return;
         }
 
@@ -1303,7 +1512,7 @@ export function createMapsRouter(): express.Router {
           if (i < funPlaces.length) merged.push(funPlaces[i]);
         }
 
-        res.json({ places: merged.slice(0, 20) });
+        cacheAndRespond(merged.slice(0, 20));
         return;
       }
 
@@ -1316,15 +1525,13 @@ export function createMapsRouter(): express.Router {
       );
 
       if (result.quotaExceeded) {
-        res.status(429).json({
-          error: 'Google Maps Platform quota reached.',
-          quotaExceeded: true,
-        });
+        markGoogleQuotaHit('places');
+        await respondWithOsmFallback();
         return;
       }
 
       if (result.error) {
-        res.status(502).json({ error: result.error });
+        await respondWithOsmFallback();
         return;
       }
 
@@ -1333,20 +1540,16 @@ export function createMapsRouter(): express.Router {
         .filter((p): p is NonNullable<typeof p> => p !== null && p.rating !== null && p.rating > 4)
         .sort((a, b) => mostRatedScore(b) - mostRatedScore(a));
 
-      res.json({ places: normalized });
+      cacheAndRespond(normalized);
     } catch (err) {
       console.error('Places search proxy error:', err);
-      res.status(502).json({ error: 'Unable to load nearby places.' });
+      await respondWithOsmFallback();
     }
   });
 
-  // 4. Compute Routes Polylines for Each Participant to Target Destination
+  // 4. Compute Routes Polylines for Each Participant (Google primary + free OSRM fallback)
   router.post('/routes', async (req: Request, res: Response) => {
     const apiKey = getMapsApiKey();
-    if (!apiKey) {
-      res.status(500).json({ error: 'Google Maps API key is not configured on the server.' });
-      return;
-    }
 
     const { participants, destination, defaultTravelMode } = req.body as {
       participants?: Array<{
@@ -1384,113 +1587,102 @@ export function createMapsRouter(): express.Router {
       : 'DRIVE';
 
     try {
-      let anyQuotaExceeded = false;
-
       const results = await Promise.all(
         participants.map(async (p) => {
           const mode = VALID_TRAVEL_MODES.has(p.travelMode || '')
             ? (p.travelMode as string)
             : fallbackMode;
 
-          const callRoute = async (selectedMode: string) => {
-            const payload: Record<string, unknown> = {
-              origin: {
-                location: { latLng: { latitude: p.lat, longitude: p.lng } },
-              },
-              destination: {
-                location: {
-                  latLng: { latitude: destination.lat, longitude: destination.lng },
+          if (apiKey && !isGoogleCoolingDown('routes')) {
+            const callRoute = async (selectedMode: string) => {
+              const payload: Record<string, unknown> = {
+                origin: {
+                  location: { latLng: { latitude: p.lat, longitude: p.lng } },
                 },
-              },
-              travelMode: selectedMode,
-              units: 'METRIC',
-            };
-            if (selectedMode === 'DRIVE' || selectedMode === 'TWO_WHEELER') {
-              payload.routingPreference = 'TRAFFIC_AWARE';
-            }
-
-            const resp = await fetch(
-              'https://routes.googleapis.com/directions/v2:computeRoutes',
-              {
-                method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                  'X-Goog-Api-Key': apiKey,
-                  'X-Goog-FieldMask':
-                    'routes.duration,routes.distanceMeters,routes.polyline.encodedPolyline',
-                  'X-Goog-Maps-Solution-ID': SOLUTION_ID,
+                destination: {
+                  location: {
+                    latLng: { latitude: destination.lat, longitude: destination.lng },
+                  },
                 },
-                body: JSON.stringify(payload),
+                travelMode: selectedMode,
+                units: 'METRIC',
+              };
+              if (selectedMode === 'DRIVE' || selectedMode === 'TWO_WHEELER') {
+                payload.routingPreference = 'TRAFFIC_AWARE';
               }
-            );
-            const data = (await resp.json().catch(() => ({}))) as {
-              routes?: Array<{
-                duration?: string;
-                distanceMeters?: number;
-                polyline?: { encodedPolyline?: string };
-              }>;
-              error?: { message?: string; status?: string };
-            };
-            return { ok: resp.ok, status: resp.status, data };
-          };
 
-          let r = await callRoute(mode);
-          if (isQuotaError(r.status, r.data)) {
-            anyQuotaExceeded = true;
-            return {
-              participantId: p.id,
-              participantName: p.name,
-              color: p.color,
-              travelMode: mode,
-              durationSeconds: null,
-              distanceMeters: null,
-              encodedPolyline: null,
-              error: 'Quota exceeded',
+              const resp = await fetch(
+                'https://routes.googleapis.com/directions/v2:computeRoutes',
+                {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    'X-Goog-Api-Key': apiKey,
+                    'X-Goog-FieldMask':
+                      'routes.duration,routes.distanceMeters,routes.polyline.encodedPolyline',
+                    'X-Goog-Maps-Solution-ID': SOLUTION_ID,
+                  },
+                  body: JSON.stringify(payload),
+                }
+              );
+              const data = (await resp.json().catch(() => ({}))) as {
+                routes?: Array<{
+                  duration?: string;
+                  distanceMeters?: number;
+                  polyline?: { encodedPolyline?: string };
+                }>;
+                error?: { message?: string; status?: string };
+              };
+              return { ok: resp.ok, status: resp.status, data };
             };
-          }
 
-          let usedMode = mode;
-          if ((!r.ok || !r.data.routes?.length) && mode !== 'DRIVE') {
-            const retryDrive = await callRoute('DRIVE');
-            if (retryDrive.ok && retryDrive.data.routes?.length) {
-              r = retryDrive;
-              usedMode = 'DRIVE';
+            let r = await callRoute(mode);
+            if (isQuotaError(r.status, r.data)) {
+              markGoogleQuotaHit('routes');
+            } else {
+              let usedMode = mode;
+              if ((!r.ok || !r.data.routes?.length) && mode !== 'DRIVE') {
+                const retryDrive = await callRoute('DRIVE');
+                if (isQuotaError(retryDrive.status, retryDrive.data)) {
+                  markGoogleQuotaHit('routes');
+                } else if (retryDrive.ok && retryDrive.data.routes?.length) {
+                  r = retryDrive;
+                  usedMode = 'DRIVE';
+                }
+              }
+
+              const route = r.data.routes?.[0];
+              if (route) {
+                return {
+                  participantId: p.id,
+                  participantName: p.name,
+                  color: p.color,
+                  travelMode: usedMode,
+                  durationSeconds: parseDurationSeconds(route.duration),
+                  distanceMeters: route.distanceMeters ?? null,
+                  encodedPolyline: route.polyline?.encodedPolyline ?? null,
+                };
+              }
             }
           }
 
-          const route = r.data.routes?.[0];
-          if (!route) {
-            return {
-              participantId: p.id,
-              participantName: p.name,
-              color: p.color,
-              travelMode: usedMode,
-              durationSeconds: null,
-              distanceMeters: null,
-              encodedPolyline: null,
-              error: 'No route available for this travel mode',
-            };
-          }
-
+          // Seamless free OSRM road route + encoded polyline fallback
+          const osmRoute = await osmComputeRoute(
+            { lat: p.lat, lng: p.lng },
+            destination,
+            mode
+          );
           return {
             participantId: p.id,
             participantName: p.name,
             color: p.color,
-            travelMode: usedMode,
-            durationSeconds: parseDurationSeconds(route.duration),
-            distanceMeters: route.distanceMeters ?? null,
-            encodedPolyline: route.polyline?.encodedPolyline ?? null,
+            travelMode: mode,
+            durationSeconds: osmRoute.durationSeconds,
+            distanceMeters: osmRoute.distanceMeters,
+            encodedPolyline: osmRoute.encodedPolyline,
           };
         })
       );
-
-      if (anyQuotaExceeded) {
-        res.status(429).json({
-          error: 'Google Maps Platform quota reached.',
-          quotaExceeded: true,
-        });
-        return;
-      }
 
       res.json({ routes: results });
     } catch (err) {
@@ -1499,11 +1691,11 @@ export function createMapsRouter(): express.Router {
     }
   });
 
-  // 5. Place Photos (New) Proxy (keeps API key server-side & redirects browser to CDN photoUri to avoid datacenter 429s)
+  // 5. Place Photos (New) Proxy (keeps API key server-side & short-circuits during quota cooldown)
   router.get('/photo', async (req: Request, res: Response) => {
     const apiKey = getMapsApiKey();
-    if (!apiKey) {
-      res.status(500).end();
+    if (!apiKey || isGoogleCoolingDown('photo')) {
+      res.status(429).end();
       return;
     }
 
@@ -1535,6 +1727,7 @@ export function createMapsRouter(): express.Router {
       });
 
       if (resp.status === 429) {
+        markGoogleQuotaHit('photo');
         res.status(429).end();
         return;
       }

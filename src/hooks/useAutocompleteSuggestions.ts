@@ -1,8 +1,22 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useMapsLibrary } from '@vis.gl/react-google-maps';
+import { fetchFallbackAutocomplete } from '../services/mapsApi';
+
+export interface AutocompleteItem {
+  id: string;
+  mainText: string;
+  secondaryText: string;
+  source: 'google' | 'osm';
+  googleSuggestion?: google.maps.places.AutocompleteSuggestion;
+  osmLocation?: {
+    lat: number;
+    lng: number;
+    formattedAddress: string;
+  };
+}
 
 export interface UseAutocompleteSuggestionsReturn {
-  suggestions: google.maps.places.AutocompleteSuggestion[];
+  suggestions: AutocompleteItem[];
   isLoading: boolean;
   error: Error | null;
   isRateLimited: boolean;
@@ -12,20 +26,20 @@ export interface UseAutocompleteSuggestionsReturn {
 
 const MIN_QUERY_LENGTH = 3;
 const DEBOUNCE_MS = 450;
-const CACHE_TTL_MS = 5 * 60 * 1000;
-const MAX_CACHE_ENTRIES = 60;
-const RATE_LIMIT_COOLDOWN_MS = 60 * 1000;
+const CACHE_TTL_MS = 10 * 60 * 1000;
+const MAX_CACHE_ENTRIES = 80;
+const GOOGLE_QUOTA_COOLDOWN_MS = 10 * 60 * 1000;
 
 interface CachedEntry {
-  suggestions: google.maps.places.AutocompleteSuggestion[];
+  suggestions: AutocompleteItem[];
   expiresAt: number;
 }
 
-// Shared module-level cache & rate-limit circuit breaker across all participant inputs
+// Shared module-level cache & Google quota circuit breaker across all participant inputs
 const SUGGESTION_CACHE = new Map<string, CachedEntry>();
-let autocompleteCooldownUntil = 0;
+let googleAutocompleteCooldownUntil = 0;
 
-function getCachedSuggestions(key: string): google.maps.places.AutocompleteSuggestion[] | null {
+function getCachedSuggestions(key: string): AutocompleteItem[] | null {
   const entry = SUGGESTION_CACHE.get(key);
   if (!entry) return null;
   if (Date.now() > entry.expiresAt) {
@@ -35,10 +49,7 @@ function getCachedSuggestions(key: string): google.maps.places.AutocompleteSugge
   return entry.suggestions;
 }
 
-function setCachedSuggestions(
-  key: string,
-  suggestions: google.maps.places.AutocompleteSuggestion[]
-): void {
+function setCachedSuggestions(key: string, suggestions: AutocompleteItem[]): void {
   if (SUGGESTION_CACHE.size >= MAX_CACHE_ENTRIES) {
     const oldestKey = SUGGESTION_CACHE.keys().next().value;
     if (oldestKey !== undefined) {
@@ -68,12 +79,45 @@ function isRateLimitOrQuotaError(err: unknown): boolean {
   );
 }
 
+function mapGoogleSuggestions(
+  raw: google.maps.places.AutocompleteSuggestion[]
+): AutocompleteItem[] {
+  const items: AutocompleteItem[] = [];
+  for (const s of raw) {
+    const pred = s.placePrediction;
+    if (!pred) continue;
+    items.push({
+      id: pred.placeId || pred.text.text,
+      mainText: pred.mainText?.text || pred.text.text,
+      secondaryText: pred.secondaryText?.text || '',
+      source: 'google',
+      googleSuggestion: s,
+    });
+  }
+  return items;
+}
+
+async function fetchOsmItems(query: string): Promise<AutocompleteItem[]> {
+  const freeItems = await fetchFallbackAutocomplete(query);
+  return freeItems.map((item) => ({
+    id: item.id,
+    mainText: item.mainText,
+    secondaryText: item.secondaryText,
+    source: 'osm',
+    osmLocation: {
+      lat: item.lat,
+      lng: item.lng,
+      formattedAddress: item.formattedAddress,
+    },
+  }));
+}
+
 /**
- * Rate-limit-safe debounced Places API (New) autocomplete hook with:
- * - 3-character minimum & 450ms debounce to cut API calls by ~70%
- * - Shared 5-minute in-memory suggestion cache across inputs
- * - AutocompleteSessionToken reuse
- * - 60-second circuit breaker cooldown after HTTP 429 / quota errors
+ * Quota-resilient debounced autocomplete hook:
+ * - Uses Google Places API (New) when available and under quota
+ * - Automatically falls back to free OpenStreetMap (Photon/Nominatim) via /api/maps/autocomplete
+ *   when Google Places returns 429/quota exceeded or is unavailable — zero billing required
+ * - 3-character minimum, 450ms debounce, and shared 10-minute cache
  */
 export function useAutocompleteSuggestions(
   inputString: string,
@@ -84,7 +128,7 @@ export function useAutocompleteSuggestions(
   const sessionTokenRef = useRef<google.maps.places.AutocompleteSessionToken | null>(null);
   const lastFetchedKeyRef = useRef<string | null>(null);
 
-  const [suggestions, setSuggestions] = useState<google.maps.places.AutocompleteSuggestion[]>([]);
+  const [suggestions, setSuggestions] = useState<AutocompleteItem[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<Error | null>(null);
   const [isRateLimited, setIsRateLimited] = useState(false);
@@ -94,7 +138,7 @@ export function useAutocompleteSuggestions(
   const normalizedKey = trimmed.toLowerCase();
 
   useEffect(() => {
-    if (!placesLib || !enabled) {
+    if (!enabled) {
       setSuggestions([]);
       setIsLoading(false);
       return;
@@ -120,15 +164,6 @@ export function useAutocompleteSuggestions(
       return;
     }
 
-    // Respect global 429 cooldown so we stop hammering Places API on subsequent keystrokes
-    if (Date.now() < autocompleteCooldownUntil) {
-      setSuggestions([]);
-      setIsLoading(false);
-      setIsRateLimited(true);
-      setError(new Error('Autocomplete rate limit reached (429). Press Enter to search directly.'));
-      return;
-    }
-
     const requestKey = `${normalizedKey}::${retryCount}`;
     if (lastFetchedKeyRef.current === requestKey) return;
 
@@ -138,18 +173,43 @@ export function useAutocompleteSuggestions(
     let cancelled = false;
     let completed = false;
 
+    const runFreeFallback = async () => {
+      try {
+        const items = await fetchOsmItems(trimmed);
+        if (cancelled) return;
+        completed = true;
+        if (items.length > 0) {
+          setCachedSuggestions(normalizedKey, items);
+        }
+        setSuggestions(items);
+        setError(null);
+        setIsRateLimited(false);
+        setIsLoading(false);
+      } catch (fallbackErr: unknown) {
+        if (cancelled) return;
+        completed = true;
+        setSuggestions([]);
+        setIsLoading(false);
+        const message = fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr);
+        setError(fallbackErr instanceof Error ? fallbackErr : new Error(message));
+      }
+    };
+
     const timerId = window.setTimeout(() => {
       if (cancelled) return;
-      if (Date.now() < autocompleteCooldownUntil) {
-        setIsLoading(false);
-        setIsRateLimited(true);
-        setError(new Error('Autocomplete rate limit reached (429). Press Enter to search directly.'));
+      lastFetchedKeyRef.current = requestKey;
+      setIsLoading(true);
+      setError(null);
+      setIsRateLimited(false);
+
+      const useGoogle = Boolean(placesLib) && Date.now() >= googleAutocompleteCooldownUntil;
+
+      if (!useGoogle) {
+        void runFreeFallback();
         return;
       }
 
-      lastFetchedKeyRef.current = requestKey;
-
-      const { AutocompleteSessionToken, AutocompleteSuggestion } = placesLib;
+      const { AutocompleteSessionToken, AutocompleteSuggestion } = placesLib!;
       if (!sessionTokenRef.current) {
         sessionTokenRef.current = new AutocompleteSessionToken();
       }
@@ -159,32 +219,23 @@ export function useAutocompleteSuggestions(
         sessionToken: sessionTokenRef.current,
       };
 
-      setIsLoading(true);
-      setError(null);
-      setIsRateLimited(false);
-
       AutocompleteSuggestion.fetchAutocompleteSuggestions(request)
         .then((res) => {
           if (cancelled) return;
           completed = true;
-          const items = res.suggestions || [];
+          const items = mapGoogleSuggestions(res.suggestions || []);
           setCachedSuggestions(normalizedKey, items);
           setSuggestions(items);
           setIsLoading(false);
         })
         .catch((err: unknown) => {
           if (cancelled) return;
-          completed = true;
-          setSuggestions([]);
-          setIsLoading(false);
-          const rateLimited = isRateLimitOrQuotaError(err);
-          if (rateLimited) {
-            autocompleteCooldownUntil = Date.now() + RATE_LIMIT_COOLDOWN_MS;
-            setIsRateLimited(true);
+          if (isRateLimitOrQuotaError(err)) {
+            googleAutocompleteCooldownUntil = Date.now() + GOOGLE_QUOTA_COOLDOWN_MS;
             window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
           }
-          const message = err instanceof Error ? err.message : String(err);
-          setError(err instanceof Error ? err : new Error(message));
+          // Seamlessly fall back to free OpenStreetMap autocomplete instead of showing a dead 429 error
+          void runFreeFallback();
         });
     }, DEBOUNCE_MS);
 
@@ -201,7 +252,6 @@ export function useAutocompleteSuggestions(
   }, [placesLib, trimmed, normalizedKey, enabled, retryCount]);
 
   const retry = useCallback(() => {
-    autocompleteCooldownUntil = 0;
     lastFetchedKeyRef.current = null;
     setError(null);
     setIsRateLimited(false);

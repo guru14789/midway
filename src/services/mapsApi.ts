@@ -20,6 +20,30 @@ function notifyQuotaIfNeeded(status: number, body: { quotaExceeded?: boolean; er
   }
 }
 
+export interface FreeAutocompleteSuggestion {
+  id: string;
+  mainText: string;
+  secondaryText: string;
+  formattedAddress: string;
+  lat: number;
+  lng: number;
+}
+
+export async function fetchFallbackAutocomplete(
+  query: string
+): Promise<FreeAutocompleteSuggestion[]> {
+  const res = await fetch('/api/maps/autocomplete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ query }),
+  });
+  if (!res.ok) return [];
+  const data = (await res.json().catch(() => ({}))) as {
+    suggestions?: FreeAutocompleteSuggestion[];
+  };
+  return Array.isArray(data.suggestions) ? data.suggestions : [];
+}
+
 export async function geocodeLocation(payload: {
   address?: string;
   lat?: number;
