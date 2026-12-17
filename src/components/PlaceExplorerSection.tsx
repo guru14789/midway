@@ -782,8 +782,8 @@ export const PlaceExplorerSection: React.FC<PlaceExplorerSectionProps> = ({
                   </div>
                 </motion.article>
 
-                {/* Non-intrusive category-targeted sponsored placement after top 3 organic places */}
-                {idx === 2 && (
+                {/* Non-intrusive ad card only when at least 6 organic results exist */}
+                {idx === 2 && filteredPlaces.length >= 6 && (
                   <CategorySponsoredAdCard
                     key={`sponsored-${activeCategory}`}
                     category={activeCategory}
@@ -793,13 +793,6 @@ export const PlaceExplorerSection: React.FC<PlaceExplorerSectionProps> = ({
               </React.Fragment>
             );
           })}
-          {filteredPlaces.length > 0 && filteredPlaces.length < 3 && (
-            <CategorySponsoredAdCard
-              key={`sponsored-tail-${activeCategory}`}
-              category={activeCategory}
-              areaName={areaName}
-            />
-          )}
         </div>
       )}
     </section>

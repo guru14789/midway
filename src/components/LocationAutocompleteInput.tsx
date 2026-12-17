@@ -363,7 +363,7 @@ export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps>
             onClick={handleUseCurrentLocation}
             disabled={isLocating}
             className="p-1.5 text-slate-400 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors"
-            title="Use current location"
+            title="Use current GPS location (only used for this starting point)"
             aria-label={`Use current location for ${participant.name}`}
           >
             <Crosshair className="w-4 h-4" />

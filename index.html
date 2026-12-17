@@ -57,6 +57,38 @@
         }
       }
     </script>
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "FAQPage",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "How does Midway find a fair midpoint between two or more people?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Midway computes the geographic center of all starting points, discovers practical neighborhoods and transit hubs around that center, and compares real travel times for each participant to balance average commute and travel-time fairness."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "How many friends or starting locations can I add?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "You can calculate a fair midpoint for 2 to 6 starting locations at once, with individual names and travel modes including Car, Public Transport, Walking, Cycle, and Bike."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Is Midway free to use?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Yes, Midway is free to use without signing in. Optional Google Sign-In lets you sync saved favorite places and meetup history across devices."
+            }
+          }
+        ]
+      }
+    </script>
 
     <meta name="google-adsense-account" content="ca-pub-1495549365473325" />
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 96 96'%3E%3Crect width='96' height='96' rx='22' fill='%23000000'/%3E%3Cpath d='M18 70V34C18 24 30.5 23 35 29L48 46L61 29C65.5 23 78 24 78 34V70' fill='none' stroke='%23FFFFFF' stroke-width='7.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='48' cy='65' r='6.5' fill='%23818CF8'/%3E%3C/svg%3E" />
@@ -85,6 +117,32 @@
   </head>
   <body>
     <div id="root"></div>
+    <noscript>
+      <main style="max-width:760px;margin:40px auto;padding:0 20px;font-family:system-ui,-apple-system,sans-serif;line-height:1.6;color:#0f172a;">
+        <h1>Midway – Meet in the Middle</h1>
+        <p>
+          Midway is a free travel-time midpoint planner and meetup guide created by Intelheavn.
+          Compare real commute durations across car, public transport, walking, cycling, and
+          two-wheeler routes for 2 to 6 friends, and discover practical meeting hubs with cafes,
+          restaurants, sports turfs, parks, and activities nearby.
+        </p>
+        <h2>How Midway Works</h2>
+        <p>
+          Instead of dropping a pin on an empty straight-line center, Midway evaluates nearby
+          neighborhoods and transit-connected hubs to balance both average travel time and the
+          maximum travel-time difference between participants.
+        </p>
+        <nav aria-label="Site links">
+          <p>
+            <a href="/guides">Meetup Planning Guides</a> ·
+            <a href="/about">About Midway</a> ·
+            <a href="/privacy-policy">Privacy Policy</a> ·
+            <a href="/terms">Terms of Service</a> ·
+            <a href="/contact">Contact</a>
+          </p>
+        </nav>
+      </main>
+    </noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

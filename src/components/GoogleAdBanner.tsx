@@ -149,7 +149,7 @@ export const GoogleAdBanner: React.FC<GoogleAdBannerProps> = ({
 }) => {
   const { containerRef, insRef, isSlotReady, collapsed } = useAdSenseSlot(slotId);
 
-  if (collapsed) return null;
+  if (!isSlotReady || collapsed) return null;
 
   return (
     <aside
@@ -163,24 +163,16 @@ export const GoogleAdBanner: React.FC<GoogleAdBannerProps> = ({
         </span>
       </div>
 
-      {isSlotReady ? (
-        <div className="w-full min-h-[90px] max-h-[120px] overflow-hidden rounded-xl border border-slate-200/75 bg-slate-50/40 flex items-center justify-center">
-          <ins
-            ref={insRef}
-            className="adsbygoogle block w-full"
-            data-ad-client={ADSENSE_CLIENT_ID}
-            data-ad-slot={slotId}
-            data-ad-format="auto"
-            data-full-width-responsive="true"
-          />
-        </div>
-      ) : (
-        <div className="w-full min-h-[90px] rounded-xl border border-slate-200/80 bg-slate-50/50 px-6 py-4 flex items-center justify-center">
-          <span className="text-xs text-slate-500">
-            Sponsored placement · Google AdSense
-          </span>
-        </div>
-      )}
+      <div className="w-full min-h-[90px] max-h-[120px] overflow-hidden rounded-xl border border-slate-200/75 bg-slate-50/40 flex items-center justify-center">
+        <ins
+          ref={insRef}
+          className="adsbygoogle block w-full"
+          data-ad-client={ADSENSE_CLIENT_ID}
+          data-ad-slot={slotId}
+          data-ad-format="auto"
+          data-full-width-responsive="true"
+        />
+      </div>
     </aside>
   );
 };
@@ -192,50 +184,33 @@ interface CategorySponsoredAdCardProps {
 
 export const CategorySponsoredAdCard: React.FC<CategorySponsoredAdCardProps> = ({
   category,
-  areaName,
 }) => {
   const slotId = CATEGORY_AD_SLOTS[category];
   const categoryLabel = CATEGORY_AD_LABELS[category];
   const { containerRef, insRef, isSlotReady, collapsed } = useAdSenseSlot(slotId);
 
-  if (collapsed) return null;
+  if (!isSlotReady || collapsed) return null;
 
   return (
     <aside
       ref={containerRef}
-      aria-label={`Sponsored ${categoryLabel} placement`}
+      aria-label={`Advertisement in ${categoryLabel}`}
       className="bg-slate-50/60 rounded-2xl border border-slate-200/80 overflow-hidden flex flex-col justify-between min-h-[320px]"
     >
       <div className="px-5 pt-4 pb-3 border-b border-slate-200/60 flex items-center justify-between gap-2 text-[11px] text-slate-500">
-        <span className="font-medium text-slate-600">Sponsored</span>
+        <span className="font-medium text-slate-600">Advertisement</span>
         <span className="truncate">{categoryLabel}</span>
       </div>
 
-      {isSlotReady ? (
-        <div className="flex-1 p-4 flex items-center justify-center overflow-hidden">
-          <ins
-            ref={insRef}
-            className="adsbygoogle block w-full"
-            data-ad-client={ADSENSE_CLIENT_ID}
-            data-ad-slot={slotId}
-            data-ad-format="auto"
-            data-full-width-responsive="true"
-          />
-        </div>
-      ) : (
-        <div className="flex-1 p-6 flex flex-col items-center justify-center text-center">
-          <div className="text-xs font-medium text-slate-700">
-            Featured {categoryLabel} Partner
-          </div>
-          <p className="mt-1.5 text-xs text-slate-500 max-w-[220px] leading-relaxed">
-            Sponsored place slot for {categoryLabel.toLowerCase()} near {areaName} via Google AdSense.
-          </p>
-        </div>
-      )}
-
-      <div className="px-5 py-3 border-t border-slate-200/60 text-[11px] text-slate-500 flex items-center justify-between">
-        <span>Paid placement</span>
-        <span>Google Ads</span>
+      <div className="flex-1 p-4 flex items-center justify-center overflow-hidden">
+        <ins
+          ref={insRef}
+          className="adsbygoogle block w-full"
+          data-ad-client={ADSENSE_CLIENT_ID}
+          data-ad-slot={slotId}
+          data-ad-format="auto"
+          data-full-width-responsive="true"
+        />
       </div>
     </aside>
   );

@@ -18,6 +18,17 @@ import { LocationAutocompleteInput } from './components/LocationAutocompleteInpu
 import { InteractiveMidwayMap } from './components/InteractiveMidwayMap';
 import { FirstVisitLoader, MidwayLogoMark } from './components/FirstVisitLoader';
 import { GoogleAdBanner } from './components/GoogleAdBanner';
+import { PublisherEditorialSections } from './components/PublisherEditorialSections';
+import {
+  AboutPage,
+  ContactPage,
+  GuideArticlePage,
+  GuidesIndexPage,
+  PrivacyPolicyPage,
+  TermsPage,
+  parsePublisherRoute,
+} from './components/PublisherPages';
+import { MEETUP_GUIDES } from './data/editorialContent';
 
 const TravelComparisonSection = lazy(() =>
   import('./components/TravelComparisonSection').then((m) => ({
@@ -165,6 +176,71 @@ const FooterCreditLoop: React.FC = () => {
 };
 
 export default function App() {
+  // Multi-page Publisher Route State (supports direct URLs & browser history)
+  const [pathname, setPathname] = useState<string>(() =>
+    typeof window !== 'undefined' ? window.location.pathname : '/'
+  );
+  const activeRoute = useMemo(() => parsePublisherRoute(pathname), [pathname]);
+
+  useEffect(() => {
+    const onPopState = () => setPathname(window.location.pathname);
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const navigateTo = useCallback((path: string) => {
+    const [rawPath, hash] = path.split('#');
+    const targetPath = rawPath || '/';
+    if (window.location.pathname !== targetPath) {
+      window.history.pushState({}, '', path);
+      setPathname(targetPath);
+    } else if (hash) {
+      window.history.pushState({}, '', path);
+    }
+    if (hash) {
+      window.setTimeout(() => {
+        document.getElementById(hash)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 60);
+    } else {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }, []);
+
+  // Keep page <title> & meta description synced with active publisher route
+  useEffect(() => {
+    let title = 'Midway – Meet in the Middle | Fair Midpoint & Meetup Planner';
+    let desc =
+      'Find the fairest midpoint between friends using real travel times, compare routes, and discover top-rated cafes, games, foods, and hangouts with Midway.';
+    if (activeRoute.view === 'guides') {
+      title = 'Meetup Planning & Travel Fairness Guides | Midway';
+      desc =
+        'Read practical guides on travel-time midpoints, planning group meetups for 3 to 6 friends, and picking the right cafes, turfs, and venues.';
+    } else if (activeRoute.view === 'guide') {
+      const article = MEETUP_GUIDES.find((g) => g.slug === activeRoute.slug);
+      if (article) {
+        title = `${article.title} | Midway`;
+        desc = article.summary;
+      }
+    } else if (activeRoute.view === 'about') {
+      title = 'About Midway – Travel-Time Midpoint Planner by Intelheavn';
+      desc =
+        'Learn how Midway calculates fair travel-time midpoints using Google Maps Platform and OpenStreetMap data.';
+    } else if (activeRoute.view === 'privacy') {
+      title = 'Privacy Policy | Midway – Meet in the Middle';
+      desc =
+        'How Midway handles location inputs, opt-in GPS geolocation, optional Google sign-in, and Google AdSense cookies.';
+    } else if (activeRoute.view === 'terms') {
+      title = 'Terms of Service | Midway – Meet in the Middle';
+      desc = 'Terms of Service and travel estimate disclaimers for using Midway.';
+    } else if (activeRoute.view === 'contact') {
+      title = 'Contact Us | Midway – Meet in the Middle';
+      desc = 'Contact Intelheavn for Midway support, venue feedback, or privacy requests.';
+    }
+    document.title = title;
+    const metaDesc = document.querySelector('meta[name="description"]');
+    if (metaDesc) metaDesc.setAttribute('content', desc);
+  }, [activeRoute]);
+
   // Demo Key Quota Defense State
   const [quotaExceeded, setQuotaExceeded] = useState(false);
   const [mapQuotaExceeded, setMapQuotaExceeded] = useState(!MAPS_API_KEY);
@@ -781,7 +857,12 @@ export default function App() {
           <div className="max-w-7xl mx-auto px-5 sm:px-8 h-16 flex items-center justify-between gap-8">
             {/* Zone 1: Clean Brand Wordmark */}
             <a
-              href="#planner"
+              href="/"
+              onClick={(e) => {
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                e.preventDefault();
+                navigateTo('/');
+              }}
               className="inline-flex items-center gap-2 font-display text-lg font-bold tracking-tight text-slate-950 whitespace-nowrap shrink-0"
             >
               <MidwayLogoMark className="w-5 h-5 text-slate-950" />
@@ -794,28 +875,56 @@ export default function App() {
               className="hidden md:flex items-center gap-8 text-sm font-medium text-slate-600"
             >
               <a
-                href="#planner"
-                className="hover:text-slate-950 transition-colors whitespace-nowrap shrink-0"
+                href="/"
+                onClick={(e) => {
+                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                  e.preventDefault();
+                  navigateTo('/');
+                }}
+                className={`hover:text-slate-950 transition-colors whitespace-nowrap shrink-0 ${
+                  activeRoute.view === 'home' ? 'text-slate-950' : ''
+                }`}
               >
                 Planner
               </a>
               <a
-                href="#map"
-                className="hover:text-slate-950 transition-colors whitespace-nowrap shrink-0"
+                href="/guides"
+                onClick={(e) => {
+                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                  e.preventDefault();
+                  navigateTo('/guides');
+                }}
+                className={`hover:text-slate-950 transition-colors whitespace-nowrap shrink-0 ${
+                  activeRoute.view === 'guides' || activeRoute.view === 'guide'
+                    ? 'text-slate-950'
+                    : ''
+                }`}
               >
-                Map
+                Guides
               </a>
               <a
-                href="#compare"
+                href="/#faq"
+                onClick={(e) => {
+                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                  e.preventDefault();
+                  navigateTo('/#faq');
+                }}
                 className="hover:text-slate-950 transition-colors whitespace-nowrap shrink-0"
               >
-                Compare
+                FAQ
               </a>
               <a
-                href="#places"
-                className="hover:text-slate-950 transition-colors whitespace-nowrap shrink-0"
+                href="/about"
+                onClick={(e) => {
+                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                  e.preventDefault();
+                  navigateTo('/about');
+                }}
+                className={`hover:text-slate-950 transition-colors whitespace-nowrap shrink-0 ${
+                  activeRoute.view === 'about' ? 'text-slate-950' : ''
+                }`}
               >
-                Explore
+                About
               </a>
               <button
                 type="button"
@@ -829,20 +938,6 @@ export default function App() {
                   </span>
                 )}
               </button>
-              {user && (
-                <button
-                  type="button"
-                  onClick={() => openDrawer('history')}
-                  className="hover:text-slate-950 transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5"
-                >
-                  History
-                  {history.length > 0 && (
-                    <span className="font-mono text-xs tabular-nums text-indigo-600">
-                      ({history.length})
-                    </span>
-                  )}
-                </button>
-              )}
             </nav>
 
             {/* Zone 3: Primary Action (+ mobile Saved drawer trigger for signed-out guests) */}
@@ -917,8 +1012,22 @@ export default function App() {
           id="main-content"
           className="flex-1 max-w-7xl w-full mx-auto px-5 sm:px-8 pt-10 pb-16 sm:pt-16 sm:pb-24 space-y-20"
         >
-          {/* Hero & Multi-Friend Location Planner + Live Interactive Map */}
-          <section id="planner" className="scroll-mt-24">
+          {activeRoute.view === 'guides' ? (
+            <GuidesIndexPage onNavigate={navigateTo} />
+          ) : activeRoute.view === 'guide' ? (
+            <GuideArticlePage slug={activeRoute.slug} onNavigate={navigateTo} />
+          ) : activeRoute.view === 'about' ? (
+            <AboutPage onNavigate={navigateTo} />
+          ) : activeRoute.view === 'privacy' ? (
+            <PrivacyPolicyPage onNavigate={navigateTo} />
+          ) : activeRoute.view === 'terms' ? (
+            <TermsPage onNavigate={navigateTo} />
+          ) : activeRoute.view === 'contact' ? (
+            <ContactPage onNavigate={navigateTo} />
+          ) : (
+            <>
+              {/* Hero & Multi-Friend Location Planner + Live Interactive Map */}
+              <section id="planner" className="scroll-mt-24">
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-stretch">
               {/* Left Column: Headline + Interactive Location Form */}
               <div className="lg:col-span-6 flex flex-col justify-between">
@@ -1179,41 +1288,121 @@ export default function App() {
             </Suspense>
           )}
 
-          {/* Non-intrusive below-the-fold Google AdSense slot */}
-          <GoogleAdBanner />
+              {/* Rich Original Publisher Content: Methodology, Meetup Guides & FAQ */}
+              <PublisherEditorialSections onNavigate={navigateTo} />
+
+              {/* Single non-intrusive Google AdSense slot placed well below original publisher content */}
+              <GoogleAdBanner />
+            </>
+          )}
         </main>
 
-        {/* Quiet Footer */}
+        {/* Quiet Editorial Footer with Publisher & Policy Links */}
         <footer className="border-t border-slate-200/80 bg-white mt-auto">
-          <div className="max-w-7xl mx-auto px-5 sm:px-8 py-7 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500">
-            <div className="flex flex-wrap items-center justify-center sm:justify-start gap-x-3 gap-y-1">
-              <div className="inline-flex items-center gap-2 font-display font-semibold text-slate-900">
-                <MidwayLogoMark className="w-4 h-4 text-slate-900" />
-                <span>Midway</span>
+          <div className="max-w-7xl mx-auto px-5 sm:px-8 py-8 space-y-5 text-xs text-slate-500">
+            <div className="flex flex-col md:flex-row items-center justify-between gap-4">
+              <div className="flex flex-wrap items-center justify-center md:justify-start gap-x-3 gap-y-1">
+                <a
+                  href="/"
+                  onClick={(e) => {
+                    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                    e.preventDefault();
+                    navigateTo('/');
+                  }}
+                  className="inline-flex items-center gap-2 font-display font-semibold text-slate-900"
+                >
+                  <MidwayLogoMark className="w-4 h-4 text-slate-900" />
+                  <span>Midway</span>
+                </a>
+                <span className="text-slate-300" aria-hidden="true">·</span>
+                <FooterCreditLoop />
               </div>
-              <span className="text-slate-300" aria-hidden="true">·</span>
-              <FooterCreditLoop />
+
+              <nav
+                aria-label="Footer navigation"
+                className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2 font-medium text-slate-600"
+              >
+                <a
+                  href="/guides"
+                  onClick={(e) => {
+                    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                    e.preventDefault();
+                    navigateTo('/guides');
+                  }}
+                  className="hover:text-slate-950 transition-colors"
+                >
+                  Guides
+                </a>
+                <a
+                  href="/about"
+                  onClick={(e) => {
+                    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                    e.preventDefault();
+                    navigateTo('/about');
+                  }}
+                  className="hover:text-slate-950 transition-colors"
+                >
+                  About
+                </a>
+                <a
+                  href="/privacy-policy"
+                  onClick={(e) => {
+                    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                    e.preventDefault();
+                    navigateTo('/privacy-policy');
+                  }}
+                  className="hover:text-slate-950 transition-colors"
+                >
+                  Privacy Policy
+                </a>
+                <a
+                  href="/terms"
+                  onClick={(e) => {
+                    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                    e.preventDefault();
+                    navigateTo('/terms');
+                  }}
+                  className="hover:text-slate-950 transition-colors"
+                >
+                  Terms
+                </a>
+                <a
+                  href="/contact"
+                  onClick={(e) => {
+                    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                    e.preventDefault();
+                    navigateTo('/contact');
+                  }}
+                  className="hover:text-slate-950 transition-colors"
+                >
+                  Contact
+                </a>
+              </nav>
             </div>
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-              <span>Powered by Google Maps Platform</span>
-              <span aria-hidden="true">·</span>
-              <a
-                href="https://maps.google.com/help/terms_maps/?utm_campaign=gmp_mcp_codeassist_v1_aistudio"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="hover:text-slate-900 transition-colors"
-              >
-                Terms
-              </a>
-              <span aria-hidden="true">·</span>
-              <a
-                href="https://policies.google.com/privacy?utm_campaign=gmp_mcp_codeassist_v1_aistudio"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="hover:text-slate-900 transition-colors"
-              >
-                Privacy
-              </a>
+
+            <div className="pt-4 border-t border-slate-100 flex flex-col sm:flex-row items-center justify-between gap-2 text-[11px] text-slate-500">
+              <span>© {new Date().getFullYear()} Intelheavn. All rights reserved.</span>
+              <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1">
+                <span>Powered by Google Maps Platform &amp; OpenStreetMap</span>
+                <span aria-hidden="true">·</span>
+                <a
+                  href="https://maps.google.com/help/terms_maps/?utm_campaign=gmp_mcp_codeassist_v1_aistudio"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="hover:text-slate-900 transition-colors"
+                >
+                  Google Maps Terms
+                </a>
+                <span aria-hidden="true">·</span>
+                <a
+                  href="https://policies.google.com/technologies/partner-sites"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="hover:text-slate-900 transition-colors"
+                >
+                  How Google uses data
+                </a>
+              </div>
             </div>
           </div>
         </footer>
